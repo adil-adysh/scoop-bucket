@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Generate a Scoop manifest from verified audio.cpp GitHub release assets."""
 import argparse
+import hashlib
 import json
 import re
 import sys
+import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
-API = "https://api.github.com/repos/0xShug0/audio.cpp/releases/latest"
+RELEASES_API = "https://api.github.com/repos/0xShug0/audio.cpp/releases"
+API = RELEASES_API + "/latest"
 ASSET_HOST = "https://github.com/0xShug0/audio.cpp/releases/download/"
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SHA = re.compile(r"^sha256:([a-fA-F0-9]{64})$")
@@ -52,12 +56,38 @@ def create_manifest(release):
     }
 
 
+def verify_archives(manifest):
+    arch = manifest["architecture"]["64bit"]
+    required_files = (
+        {*manifest["bin"], "ggml-cuda.dll"},
+        {"cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"},
+    )
+    for url, expected_hash, required in zip(arch["url"], arch["hash"], required_files):
+        digest = hashlib.sha256()
+        with tempfile.TemporaryFile() as archive:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                while chunk := response.read(1024 * 1024):
+                    digest.update(chunk)
+                    archive.write(chunk)
+            if digest.hexdigest() != expected_hash:
+                raise ValueError(f"SHA256 mismatch for {url}")
+            with zipfile.ZipFile(archive) as contents:
+                missing = required.difference(contents.namelist())
+                if missing:
+                    raise ValueError(f"Missing root files in {url}: {sorted(missing)}")
+        print(f"Verified SHA256 and layout: {url.rsplit('/', 1)[-1]}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="bucket/audio-cpp-cuda.json")
+    parser.add_argument("--tag", help="Generate a manifest for a specific stable release")
     args = parser.parse_args()
+    if args.tag and not VERSION.fullmatch(args.tag):
+        parser.error("--tag must be a stable vX.Y.Z tag")
+    release_url = f"{RELEASES_API}/tags/{args.tag}" if args.tag else API
     req = urllib.request.Request(
-        API, headers={"Accept": "application/vnd.github+json", "User-Agent": "scoop-bucket-audio-cpp-updater"}
+        release_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "scoop-bucket-audio-cpp-updater"}
     )
     with urllib.request.urlopen(req, timeout=30) as response:
         release = json.load(response)
@@ -73,6 +103,7 @@ def main():
     if target.exists() and target.read_text(encoding="utf-8") == new_text:
         print("Manifest already current")
         return
+    verify_archives(manifest)
     target.with_suffix(".json.tmp").write_text(new_text, encoding="utf-8")
     target.with_suffix(".json.tmp").replace(target)
     print(f"Updated {target} to {manifest['version']}")
