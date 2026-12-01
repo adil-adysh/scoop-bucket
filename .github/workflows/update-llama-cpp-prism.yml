@@ -1,0 +1,57 @@
+name: Update PrismML llama.cpp CUDA Scoop Manifest
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-llama-cpp-prism.yml'
+      - 'scripts/update_llama_cpp_prism.py'
+  schedule:
+    - cron: '40 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-llama-cpp-prism-cuda
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run offline updater tests
+        run: python3 -B scripts/test_update_llama_cpp_prism.py
+      - name: Verify release archives and update manifest
+        run: python3 -B scripts/update_llama_cpp_prism.py
+      - name: Validate JSON, paired archives and namespaced aliases
+        run: |
+          python3 -m json.tool bucket/llama-cpp-prism-cuda.json > /dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path("bucket/llama-cpp-prism-cuda.json").read_text(encoding="utf-8"))
+          a = m["architecture"]["64bit"]
+          assert len(a["url"]) == len(a["hash"]) == 2
+          assert all(len(h) == 64 for h in a["hash"])
+          assert f"/download/prism-{m['version']}/" in a["url"][0]
+          assert f"/download/prism-{m['version']}/" in a["url"][1]
+          assert all(alias.startswith("llama-prism") for _, alias in m["bin"])
+          PY
+      - name: Commit and push changed manifest
+        run: |
+          git add bucket/llama-cpp-prism-cuda.json
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update PrismML llama.cpp CUDA Scoop manifest"
+            git push
+          fi
