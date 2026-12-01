@@ -1,6 +1,6 @@
 # scoop-bucket
 
-Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain` and `audio-cpp-cuda`.
+Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain`, `audio-cpp-cuda`, and `llama-cpp-prism-cuda`.
 
 ## Add the Bucket
 
@@ -85,6 +85,129 @@ NVIDIA GPU and recent driver. The `update-audio-cpp.yml` workflow checks for sta
 manual dispatch. Run `scoop update` to refresh the bucket before updating the
 package if Scoop has not picked up a new release yet.
 
+### llama-cpp-prism-cuda (PrismML llama.cpp, Windows x64 CUDA 13.3)
+
+[PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp) is the PrismML fork of `llama.cpp` with support for PrismML's custom low-bit ternary and binary quantization formats (`PTQ1_0`, `PQ2_0`, `PQ1_0`). Standard mainline `llama.cpp` builds fail to load `PTQ1_0` GGUF models with an error such as:
+
+```text
+gguf_init_from_reader: tensor 'output.weight' has invalid ggml type 143. should be in [0, 44)
+gguf_init_from_reader: failed to read tensor info
+llama_model_load: error loading model
+```
+
+`llama-cpp-prism-cuda` packages the official upstream PrismML Windows x64 CUDA 13.3 release alongside its matching CUDA 13.3 runtime archive (`cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll`) inside its own isolated Scoop directory, and exposes every executable exclusively through `llama-prism*` shims so it coexists cleanly with standard Scoop-managed `llama.cpp` packages.
+
+#### Requirements & Compatibility
+
+- **OS / Architecture**: Windows 10/11 x64 (`64bit`).
+- **GPU / CUDA Variant**: NVIDIA CUDA 13.3 build (`sm_75` Turing through `sm_120a`/`sm_121a` Blackwell, including GeForce RTX 5060 Laptop GPU).
+- **NVIDIA Driver**: Requires an NVIDIA driver supporting CUDA 13.3 (e.g., R590+/R610+). A system-wide CUDA Toolkit installation is **not** required because the CUDA runtime DLLs are bundled inside the package directory.
+
+#### Install, Update, Reset, and Uninstall
+
+Fresh setup (`adil-adysh` bucket alias):
+
+```powershell
+scoop bucket add adil-adysh https://github.com/adil-adysh/scoop-bucket
+scoop install adil-adysh/llama-cpp-prism-cuda
+```
+
+If you previously registered this bucket as `hashnode-cli`:
+
+```powershell
+scoop update
+scoop install hashnode-cli/llama-cpp-prism-cuda
+```
+
+Lifecycle management:
+
+```powershell
+# Update to a newer PrismML release
+scoop update
+scoop update llama-cpp-prism-cuda
+
+# Reset junctions and shims
+scoop reset llama-cpp-prism-cuda
+
+# Uninstall PrismML without affecting standard llama.cpp or cached models
+scoop uninstall llama-cpp-prism-cuda
+```
+
+#### Coexistence & Namespaced Aliases
+
+All PrismML binaries are exposed exclusively with the `llama-prism*` prefix so standard `llama.cpp` shims (`llama-cli`, `llama-server`, etc.) and DLLs are never overwritten or modified:
+
+| Standard llama.cpp | PrismML llama.cpp | Upstream Executable |
+|---|---|---|
+| `llama-cli` | `llama-prism-cli` | `llama-cli.exe` |
+| `llama-server` | `llama-prism-server` | `llama-server.exe` |
+| `llama-bench` | `llama-prism-bench` | `llama-bench.exe` |
+| `llama-quantize` | `llama-prism-quantize` | `llama-quantize.exe` |
+| `llama-perplexity` | `llama-prism-perplexity` | `llama-perplexity.exe` |
+| `llama-imatrix` | `llama-prism-imatrix` | `llama-imatrix.exe` |
+| `llama-tokenize` | `llama-prism-tokenize` | `llama-tokenize.exe` |
+| `llama-embedding` | `llama-prism-embedding` | `llama-embedding.exe` |
+| `llama` | `llama-prism` | `llama.exe` |
+
+Additional tools in the upstream archive (such as `llama-fit-params.exe`, `llama-mtmd-cli.exe`, `ggml-rpc-server.exe`, etc.) follow the same `llama-prism-*` naming convention.
+
+Verify independent command resolution and GPU detection:
+
+```powershell
+# Standard llama.cpp
+llama-cli --version
+llama-server --version
+
+# PrismML llama.cpp
+llama-prism-cli --version
+llama-prism-server --version
+llama-prism-cli --list-devices
+```
+
+#### Running PTQ1_0 Models (CLI & Cached GGUFs)
+
+Run directly from Hugging Face (using Bonsai 2.5's recommended thinking sampling settings; note that PrismML `llama-cli` runs interactively by default and uses `-st` / `--single-turn` rather than `-cnv`):
+
+```powershell
+llama-prism-cli `
+    -hf AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF:PTQ1_0 `
+    -ngl 99 `
+    -c 4096 `
+    -fa on `
+    --temp 1.0 `
+    --top-p 0.95 `
+    --top-k 20 `
+    --min-p 0
+```
+
+Run an already-downloaded GGUF from your existing Hugging Face cache without re-downloading:
+
+```powershell
+$model = "$HOME\.cache\huggingface\hub\models--AtomicChat--Ternary-Bonsai-2.5-27B-Uncensored-GGUF\snapshots\500fdfc33ca0baaa2e59230b8d20a9062ab188fa\Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"
+
+llama-prism-cli -m $model -ngl 99 -c 4096 -fa on --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0
+```
+
+#### Inference Server
+
+Start the PrismML OpenAI-compatible HTTP server bound to localhost on a dedicated port (for example `8081` to avoid conflicting with a standard `llama-server` instance) with `-np 1` to keep KV cache memory bounded on 8 GB GPUs:
+
+```powershell
+llama-prism-server `
+    -hf AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF:PTQ1_0 `
+    -ngl 99 `
+    -c 4096 `
+    -np 1 `
+    --host 127.0.0.1 `
+    --port 8081
+```
+
+#### Known Limitations & Troubleshooting
+
+- **8 GB VRAM Budget (e.g., RTX 5060 Laptop GPU)**: Although `Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf` is 5.99 GB on disk, runtime compute buffers, KV cache, and Windows desktop GPU usage can push total VRAM usage near or past 8 GB—especially in server mode where automatic parallelism (`-np -1`) defaults to multiple slots, or with large `-c` context sizes. Pass `-np 1` to `llama-prism-server`, keep `-c` moderate (e.g., `4096`), or use `llama-prism-fit-params -m <model> -c 4096 -fa on -np 1` to compute a safe `-ngl` layer count.
+- **No GPU listed by `--list-devices`**: Confirm your NVIDIA driver supports CUDA 13.3 (`nvidia-smi`), and run `scoop reset llama-cpp-prism-cuda` if shims/junctions were disturbed.
+- **Model cache location**: Keep downloaded GGUF files in your Hugging Face cache or outside Scoop's versioned app directory so `scoop update`, `scoop reset`, and `scoop uninstall` never touch them.
+
 ## Maintainer Automation
 
 The manifests in this bucket are managed and kept up to date automatically:
@@ -93,3 +216,4 @@ The manifests in this bucket are managed and kept up to date automatically:
 - **Continuous Integration**: Every push, pull request, and manual dispatch runs:
   - Automated test suites (`scripts/test_update_git_explain.py`) verifying manifest metadata, strict semver parsing, error handling, failure preservation, and workflow linting via `actionlint`.
   - An automated disposable Windows runner job (`windows-latest`) that bootstraps Scoop in an isolated runner temporary directory, registers the local bucket checkout, installs `adil-adysh/git-explain` (honoring the Git dependency), verifies both `git-explain -h` and `git explain -h` execution against the generated shim, and confirms clean uninstallation and shim removal.
+- **`llama-cpp-prism-cuda` Updater & CI**: `.github/workflows/update-llama-cpp-prism.yml` runs daily via `scripts/update_llama_cpp_prism.py` to track stable `PrismML-Eng/llama.cpp` releases (`prism-b<build>-<sha>`), verify paired Windows x64 CUDA 13.3 binary and `cudart` archives and SHA-256 digests, and enforce `llama-prism*` alias namespacing. `.github/workflows/test-llama-cpp-prism.yml` runs `scripts/test_update_llama_cpp_prism.py` and `scripts/test_llama_cpp_prism_scoop.ps1` on `windows-latest` to validate install, upgrade, reset, uninstall, and bidirectional coexistence with `versions/llama.cpp-cu13`.
