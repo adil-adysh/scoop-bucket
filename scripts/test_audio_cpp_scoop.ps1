@@ -19,10 +19,11 @@ git -C $testBucket add -- $manifest
 git -C $testBucket -c user.name=CI -c user.email=ci@example.invalid commit -m 'Publish audio.cpp 0.9.6'
 
 function Assert-AudioInstall([string]$Version) {
-    $app = Join-Path $env:SCOOP 'apps/audio-cpp-cuda/current'
-    $installed = Get-Content -Raw (Join-Path $app 'manifest.json') | ConvertFrom-Json
-    if ($installed.version -ne $Version) {
-        throw "Expected audio-cpp-cuda $Version, got $($installed.version)"
+    $app = Join-Path $env:SCOOP "apps/audio-cpp-cuda/$Version"
+    $current = Join-Path $env:SCOOP 'apps/audio-cpp-cuda/current'
+    $active = Get-Item -LiteralPath $current
+    if ($active.LinkTarget -ne $app) {
+        throw "Expected active directory $app, got $($active.LinkTarget)"
     }
     foreach ($file in @('audiocpp_cli.exe', 'audiocpp_server.exe', 'ggml-cuda.dll', 'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll', 'cufft64_12.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $app $file) -PathType Leaf)) {
@@ -51,6 +52,6 @@ foreach ($command in @('audiocpp_cli', 'audiocpp_server')) {
         throw "Scoop left a shim for $command"
     }
 }
-if (Test-Path (Join-Path $env:SCOOP 'apps/audio-cpp-cuda/current')) {
+if (Test-Path -LiteralPath (Join-Path $env:SCOOP 'apps/audio-cpp-cuda/current')) {
     throw 'Scoop left the active audio-cpp-cuda installation'
 }
