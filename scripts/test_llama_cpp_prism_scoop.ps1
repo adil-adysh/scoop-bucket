@@ -261,7 +261,7 @@ foreach ($flag in @('-hf', '-m,', '-ngl', '-c,', '-fa', '--temp', '--top-p', '--
         throw "Expected flag $flag in llama-prism-cli --help"
     }
 }
-$quantHelp = (Invoke-Captured (Join-Path $shims 'llama-prism-quantize.exe') @('--help')).Output
+$quantHelp = (Invoke-Captured (Join-Path $shims 'llama-prism-quantize.exe') @('--help') -AllowNonZero).Output
 if ($quantHelp -notmatch 'PTQ1_0') {
     throw 'Expected PTQ1_0 support in llama-prism-quantize --help'
 }
@@ -352,7 +352,7 @@ Assert-StandardUnchanged $standardBaseline
 Write-Host '=== Scenario A: Uninstall PrismML ==='
 scoop uninstall llama-cpp-prism-cuda
 foreach ($alias in $candAliases) {
-    if (Get-ChildItem -LiteralPath $shims -Filter "$alias.*" -ErrorAction SilentlyContinue) {
+    if (Get-ChildItem -LiteralPath $shims | Where-Object { $_.Name -like "$alias.*" }) {
         throw "Scoop left a shim behind for $alias after uninstall"
     }
 }
@@ -394,7 +394,7 @@ Assert-CachePreserved
 scoop uninstall llama.cpp-cu13
 scoop uninstall llama-cpp-prism-cuda
 foreach ($alias in ($candAliases + $standardCommands)) {
-    if (Get-ChildItem -LiteralPath $shims -Filter "$alias.*" -ErrorAction SilentlyContinue) {
+    if (Get-ChildItem -LiteralPath $shims | Where-Object { $_.Name -like "$alias.*" }) {
         throw "Scoop left a shim behind for $alias after cleanup"
     }
 }
