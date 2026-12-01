@@ -1,6 +1,11 @@
 name: Update audio.cpp CUDA Scoop Manifest
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-audio-cpp.yml'
+      - 'scripts/update_audio_cpp.py'
   schedule:
     - cron: '20 7 * * *'
   workflow_dispatch:
