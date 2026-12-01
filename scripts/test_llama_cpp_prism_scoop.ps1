@@ -23,6 +23,21 @@ $expectedLlamaCacheHash = (Get-FileHash -LiteralPath $fakeLlamaFile -Algorithm S
 $env:HF_HOME = $fakeHfHome
 $env:LLAMA_CACHE = $fakeLlamaCache
 
+function Invoke-Captured([string]$Executable, [string[]]$Arguments, [switch]$AllowNonZero) {
+    $output = & {
+        $ErrorActionPreference = 'Continue'
+        & $Executable @Arguments 2>&1
+    } | ForEach-Object { "$_" }
+    $exitCode = $LASTEXITCODE
+    if (-not $AllowNonZero -and $exitCode -ne 0) {
+        throw "Command '$Executable $($Arguments -join ' ')' exited with code $exitCode`n$($output -join "`n")"
+    }
+    return @{
+        ExitCode = $exitCode
+        Output   = ($output -join "`n")
+    }
+}
+
 function Assert-CachePreserved {
     if (-not (Test-Path -LiteralPath $fakeHfFile -PathType Leaf)) {
         throw "Fake HF cache file was removed: $fakeHfFile"
@@ -118,7 +133,7 @@ function Get-StandardSnapshot {
         Hashes      = $hashes
         ShimTargets = $shimTargets
         InstallMeta = (Get-Content -Raw -LiteralPath $installMetaPath)
-        CliVersion  = ((& (Join-Path $shims 'llama-cli.exe') --version) -join "`n")
+        CliVersion  = (Invoke-Captured (Join-Path $shims 'llama-cli.exe') @('--version')).Output
     }
 }
 
@@ -150,14 +165,11 @@ function Assert-StandardUnchanged($Baseline) {
     if ((Get-Content -Raw -LiteralPath $installMetaPath) -ne $Baseline.InstallMeta) {
         throw 'Standard llama.cpp-cu13 install metadata was modified!'
     }
-    $cliVersionNow = ((& (Join-Path $shims 'llama-cli.exe') --version) -join "`n")
+    $cliVersionNow = (Invoke-Captured (Join-Path $shims 'llama-cli.exe') @('--version')).Output
     if ($cliVersionNow -ne $Baseline.CliVersion) {
         throw "Standard llama-cli --version output changed!"
     }
-    $srvVer = & (Join-Path $shims 'llama-server.exe') --version
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Standard llama-server --version failed'
-    }
+    $null = Invoke-Captured (Join-Path $shims 'llama-server.exe') @('--version')
     $jqAfter = (Get-FileHash -LiteralPath (Join-Path $env:SCOOP 'apps/jq/current/jq.exe') -Algorithm SHA256).Hash
     if ($jqAfter -ne $jqBefore) {
         throw 'Unrelated package jq was modified!'
@@ -209,12 +221,12 @@ function Assert-PrismInstall([string]$Version, [string[]]$ExpectedAliases) {
     foreach ($alias in $ExpectedAliases) {
         Assert-CommandResolvesToShim $alias 'apps\llama-cpp-prism-cuda\current'
     }
-    $verOut = (& (Join-Path $shims 'llama-prism-cli.exe') --version) -join "`n"
+    $verOut = (Invoke-Captured (Join-Path $shims 'llama-prism-cli.exe') @('--version')).Output
     $buildPrefix = ($Version -split '-')[0].TrimStart('b')
     if ($verOut -notmatch "build $buildPrefix") {
         throw "Expected llama-prism-cli --version to report build $buildPrefix, got: $verOut"
     }
-    $srvVerOut = (& (Join-Path $shims 'llama-prism-server.exe') --version) -join "`n"
+    $srvVerOut = (Invoke-Captured (Join-Path $shims 'llama-prism-server.exe') @('--version')).Output
     if ($srvVerOut -notmatch "build $buildPrefix") {
         throw "Expected llama-prism-server --version to report build $buildPrefix, got: $srvVerOut"
     }
@@ -243,23 +255,53 @@ Assert-PrismInstall $candidateVersion $candAliases
 Assert-StandardUnchanged $standardBaseline
 
 Write-Host '=== Verify CLI flags, PTQ1_0 support, and llama-prism-server isolation ==='
-$cliHelp = (& (Join-Path $shims 'llama-prism-cli.exe') --help) -join "`n"
+$cliHelp = (Invoke-Captured (Join-Path $shims 'llama-prism-cli.exe') @('--help')).Output
 foreach ($flag in @('-hf', '-m,', '-ngl', '-c,', '-fa', '--temp', '--top-p', '--top-k', '--min-p')) {
     if ($cliHelp -notmatch [Regex]::Escape($flag)) {
         throw "Expected flag $flag in llama-prism-cli --help"
     }
 }
-$quantHelp = (& (Join-Path $shims 'llama-prism-quantize.exe') --help) -join "`n"
+$quantHelp = (Invoke-Captured (Join-Path $shims 'llama-prism-quantize.exe') @('--help')).Output
 if ($quantHelp -notmatch 'PTQ1_0') {
     throw 'Expected PTQ1_0 support in llama-prism-quantize --help'
 }
-& (Join-Path $shims 'llama-prism-cli.exe') --list-devices | Out-Host
-& (Join-Path $shims 'llama-prism-bench.exe') --help | Out-Null
-& (Join-Path $shims 'llama-prism-perplexity.exe') --help | Out-Null
-& (Join-Path $shims 'llama-prism-imatrix.exe') --help | Out-Null
-& (Join-Path $shims 'llama-prism-tokenize.exe') --help | Out-Null
-& (Join-Path $shims 'llama-prism-embedding.exe') --help | Out-Null
-& (Join-Path $shims 'llama-prism.exe') --help | Out-Null
+
+# Deterministic synthetic GGUF v3 fixture with tensor type 143 (PTQ1_0)
+$syntheticPtq = Join-Path $env:RUNNER_TEMP 'synthetic_ptq1_0.gguf'
+python -c "
+import struct
+def pack_str(s):
+    b = s.encode('utf-8')
+    return struct.pack('<Q', len(b)) + b
+data = bytearray()
+data += b'GGUF' + struct.pack('<IQQ', 3, 1, 1)
+data += pack_str('general.architecture') + struct.pack('<I', 8) + pack_str('llama')
+data += pack_str('output.weight') + struct.pack('<IQQIIQ', 2, 128, 1, 143, 0, 0)
+while len(data) % 32 != 0:
+    data.append(0)
+data += b'\x00' * 64
+open(r'$syntheticPtq', 'wb').write(data)
+"
+$stdPtqOut = (Invoke-Captured (Join-Path $shims 'llama-cli.exe') @('-m', $syntheticPtq, '-n', '1') -AllowNonZero).Output
+if ($stdPtqOut -notmatch 'invalid ggml type 143') {
+    throw "Expected standard llama-cli to reject type 143, got:`n$stdPtqOut"
+}
+$prismPtqOut = (Invoke-Captured (Join-Path $shims 'llama-prism-cli.exe') @('-m', $syntheticPtq, '-n', '1') -AllowNonZero).Output
+if ($prismPtqOut -match 'invalid ggml type 143') {
+    throw "PrismML llama-prism-cli unexpectedly rejected type 143:`n$prismPtqOut"
+}
+if ($prismPtqOut -notmatch 'llama\.context_length') {
+    throw "Expected PrismML llama-prism-cli to parse PTQ1_0 tensor info and reach hyperparameter check, got:`n$prismPtqOut"
+}
+Write-Host 'Verified PTQ1_0 (ggml type 143) rejected by standard llama-cli and parsed by llama-prism-cli'
+
+Write-Host (Invoke-Captured (Join-Path $shims 'llama-prism-cli.exe') @('--list-devices')).Output
+$null = Invoke-Captured (Join-Path $shims 'llama-prism-bench.exe') @('--help')
+$null = Invoke-Captured (Join-Path $shims 'llama-prism-perplexity.exe') @('--help')
+$null = Invoke-Captured (Join-Path $shims 'llama-prism-imatrix.exe') @('--help')
+$null = Invoke-Captured (Join-Path $shims 'llama-prism-tokenize.exe') @('--help')
+$null = Invoke-Captured (Join-Path $shims 'llama-prism-embedding.exe') @('--help')
+$null = Invoke-Captured (Join-Path $shims 'llama-prism.exe') @('--help')
 
 # Start llama-prism-server in router mode on isolated localhost port and verify health, models, and DLL isolation
 $serverProc = Start-Process -FilePath (Join-Path $env:SCOOP "apps/llama-cpp-prism-cuda/current/llama-server.exe") `
@@ -345,8 +387,8 @@ if ($prismCliHashAfter -ne $prismCliHashBefore) {
 }
 Assert-CommandResolvesToShim 'llama-cli' 'apps\llama.cpp-cu13\current'
 Assert-CommandResolvesToShim 'llama-server' 'apps\llama.cpp-cu13\current'
-& (Join-Path $shims 'llama-cli.exe') --version | Out-Host
-& (Join-Path $shims 'llama-prism-cli.exe') --version | Out-Host
+Write-Host (Invoke-Captured (Join-Path $shims 'llama-cli.exe') @('--version')).Output
+Write-Host (Invoke-Captured (Join-Path $shims 'llama-prism-cli.exe') @('--version')).Output
 Assert-CachePreserved
 
 scoop uninstall llama.cpp-cu13
