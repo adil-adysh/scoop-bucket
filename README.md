@@ -1,12 +1,22 @@
 # scoop-bucket
 
-Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain` and `hashnode-cli`.
+Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain` and `audio-cpp-cuda`.
 
 ## Add the Bucket
+
+For a fresh setup, add the bucket using the standard `adil-adysh` alias:
 
 ```powershell
 scoop bucket add adil-adysh https://github.com/adil-adysh/scoop-bucket
 ```
+
+If you previously added `https://github.com/adil-adysh/scoop-bucket` under the
+local alias `hashnode-cli` (check with `scoop bucket list`), `scoop bucket add adil-adysh ...`
+will warn that the repository is already registered. Keep your existing
+`hashnode-cli` bucket as-is so existing installs stay intact, refresh it with
+`scoop update`, and substitute `hashnode-cli/<package>` (or just `<package>` when
+the name is unique across your buckets) wherever `adil-adysh/<package>` is shown
+below.
 
 ## Available Packages
 
@@ -15,10 +25,14 @@ scoop bucket add adil-adysh https://github.com/adil-adysh/scoop-bucket
 Accessible local explanations for changed source code.
 
 ```powershell
-# Install git-explain
+# Fresh setup (adil-adysh bucket alias)
 scoop install adil-adysh/git-explain
 
+# Existing hashnode-cli bucket alias
+scoop install hashnode-cli/git-explain
+
 # Update git-explain
+scoop update
 scoop update git-explain
 ```
 
@@ -30,15 +44,6 @@ git-explain
 git explain
 ```
 
-### hashnode-cli (`hn`)
-
-Unofficial Hashnode CLI - Write and manage blogs from your terminal.
-
-```powershell
-scoop install adil-adysh/hn
-```
-
-
 ### audio-cpp-cuda (Windows NVIDIA GPU)
 
 The package is built from the official audio.cpp Windows CUDA 13.3 release, with
@@ -46,10 +51,31 @@ the matching CUDA runtime archive installed alongside the application. The
 manifest updater checks the downloaded archives against GitHub's SHA-256
 digests and verifies that the executables and CUDA DLLs are at the archive roots.
 
+Fresh setup (`adil-adysh` bucket alias):
+
 ```powershell
+scoop bucket add adil-adysh https://github.com/adil-adysh/scoop-bucket
 scoop install adil-adysh/audio-cpp-cuda
 audiocpp_cli --help
 audiocpp_server --ui --ui-management --backend cuda
+```
+
+Existing bucket registered as `hashnode-cli`:
+
+```powershell
+scoop update
+scoop install hashnode-cli/audio-cpp-cuda
+# or, if audio-cpp-cuda is unambiguous across your buckets:
+scoop install audio-cpp-cuda
+audiocpp_cli --help
+audiocpp_server --ui --ui-management --backend cuda
+```
+
+Upgrading after a new release manifest is published (works for both `adil-adysh`
+and `hashnode-cli` setups, since Scoop records the source bucket at install time):
+
+```powershell
+scoop update
 scoop update audio-cpp-cuda
 ```
 
