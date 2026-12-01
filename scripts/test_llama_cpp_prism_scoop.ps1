@@ -154,7 +154,7 @@ function Assert-StandardUnchanged($Baseline) {
         if ($targetNow -ne $Baseline.ShimTargets[$cmd]) {
             throw "Standard shim $cmd target changed: $targetNow != $($Baseline.ShimTargets[$cmd])"
         }
-        if (Get-ChildItem -LiteralPath $shims -Filter "$cmd.shim.*" -ErrorAction SilentlyContinue) {
+        if (Get-ChildItem -LiteralPath $shims | Where-Object { $_.Name -like "$cmd.shim.*" }) {
             throw "Unexpected Scoop shim conflict backup found for $cmd"
         }
     }
@@ -377,7 +377,7 @@ foreach ($alias in $prismCoreAliases) {
     if ((Get-ShimTarget $alias) -ne $prismShimBefore[$alias]) {
         throw "Standard llama.cpp-cu13 install altered PrismML shim target for $alias"
     }
-    if (Get-ChildItem -LiteralPath $shims -Filter "$alias.shim.*" -ErrorAction SilentlyContinue) {
+    if (Get-ChildItem -LiteralPath $shims | Where-Object { $_.Name -like "$alias.shim.*" }) {
         throw "Unexpected Scoop shim conflict backup for $alias"
     }
 }
