@@ -40,7 +40,7 @@ def create_manifest(release):
         "version": version,
         "description": "Native C++ audio inference engine with NVIDIA CUDA 13.3",
         "homepage": "https://github.com/0xShug0/audio.cpp",
-        "license": "MIT",
+        "license": "Apache-2.0",
         "architecture": {"64bit": {"url": urls, "hash": hashes}},
         "bin": ["audiocpp_cli.exe", "audiocpp_server.exe"],
         "checkver": {"url": API, "jsonpath": "$.tag_name", "regex": "v([0-9]+\\.[0-9]+\\.[0-9]+)"},
