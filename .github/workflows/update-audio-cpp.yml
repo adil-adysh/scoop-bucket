@@ -1,0 +1,48 @@
+name: Update audio.cpp CUDA Scoop Manifest
+
+on:
+  schedule:
+    - cron: '20 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-audio-cpp-cuda
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update manifest from GitHub release digests
+        run: python3 -B scripts/update_audio_cpp.py
+      - name: Validate JSON and paired archives
+        run: |
+          python3 -m json.tool bucket/audio-cpp-cuda.json > /dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path("bucket/audio-cpp-cuda.json").read_text())
+          a = m["architecture"]["64bit"]
+          assert len(a["url"]) == len(a["hash"]) == 2
+          assert all(len(h) == 64 for h in a["hash"])
+          assert all("/download/v" + m["version"] + "/" in u for u in a["url"])
+          PY
+      - name: Commit and push changed manifest
+        run: |
+          git add bucket/audio-cpp-cuda.json
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update audio.cpp CUDA Scoop manifest"
+            git push
+          fi
