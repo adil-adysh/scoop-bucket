@@ -1,0 +1,131 @@
+{
+    "schema_version": 1,
+    "packages": {
+        "llama-cpp-scion-cuda": {
+            "display_name": "Scion llama.cpp",
+            "kind": "source_build",
+            "publish_mode": "release_and_scoop",
+            "upstream_repo": "sky-is-green/scion-llama.cpp",
+            "revision_policy": {
+                "mode": "branch",
+                "branch": "scion-base",
+                "track_releases": true
+            },
+            "tag_prefix": "scion-",
+            "archive_prefix": "llama-scion",
+            "cudart_archive_name": "cudart-llama-bin-win-cuda-13-x64.zip",
+            "alias_prefix": "llama-scion",
+            "license": "MIT",
+            "manifest_path": "bucket/llama-cpp-scion-cuda.json",
+            "updater_script": "scripts/update_llama_cpp_scion.py",
+            "scoop_test_script": "scripts/test_llama_cpp_scion_scoop.ps1",
+            "source_subdir": ".",
+            "cuda_architectures": null,
+            "cmake_options": [
+                "-DBUILD_SHARED_LIBS=ON",
+                "-DGGML_NATIVE=OFF",
+                "-DGGML_CUDA=ON",
+                "-DGGML_CUDA_NCCL=OFF",
+                "-DGGML_CUDA_FA=ON",
+                "-DGGML_RPC=ON",
+                "-DGGML_CCACHE=ON",
+                "-DLLAMA_OPENSSL=ON",
+                "-DLLAMA_BUILD_BORINGSSL=ON",
+                "-DLLAMA_BUILD_TESTS=OFF",
+                "-DLLAMA_USE_PREBUILT_UI=OFF",
+                "-DLLAMA_BUILD_UI=OFF"
+            ],
+            "build_targets": [],
+            "use_boringssl_source_cache": true,
+            "ccache": {
+                "enabled": true,
+                "budget_category": "scion_ccache",
+                "key_prefix": "scion-win2022-x64-cuda-13",
+                "max_size": "2.5G"
+            },
+            "required_core_exes": [
+                "ggml-rpc-server.exe",
+                "llama-bench.exe",
+                "llama-cli.exe",
+                "llama-embedding.exe",
+                "llama-imatrix.exe",
+                "llama-perplexity.exe",
+                "llama-quantize.exe",
+                "llama-server.exe",
+                "llama-tokenize.exe",
+                "llama.exe"
+            ],
+            "required_bin_dlls": [
+                "ggml.dll",
+                "ggml-base.dll",
+                "ggml-cuda.dll",
+                "llama.dll"
+            ],
+            "features": {
+                "custom_gguf_types": [
+                    142,
+                    143,
+                    147
+                ],
+                "correction_tensors": true,
+                "mtp_speculative": true,
+                "flash_attention": true,
+                "rpc": true,
+                "boringssl_https": true
+            }
+        },
+        "strata": {
+            "display_name": "Strata (Control CLI + Engine CUDA 13 Validation)",
+            "kind": "upstream_binary_with_engine_build",
+            "publish_mode": "validation_only",
+            "upstream_repo": "Niko1221/Strata",
+            "revision_policy": {
+                "mode": "branch_and_release",
+                "branch": "main",
+                "control_release": "latest"
+            },
+            "tag_prefix": "strata-engine-",
+            "archive_prefix": "strata-engine",
+            "cudart_archive_name": "cudart-strata-bin-win-cuda-13-x64.zip",
+            "license": "MIT",
+            "manifest_path": "bucket/strata.json",
+            "updater_script": "scripts/update_strata.py",
+            "scoop_test_script": "scripts/test_strata_scoop.ps1",
+            "source_subdir": "engine",
+            "cuda_architectures": "75-real;86-real;89-real;120-real;120-virtual",
+            "cmake_options": [
+                "-DSTRATA_ENABLE_CUDA=ON",
+                "-DSTRATA_BUILD_TESTS=OFF",
+                "-DSTRATA_NATIVE_EXPERTS=ON",
+                "-DSTRATA_PORTABLE=ON",
+                "-DSTRATA_BUILD_HY4_FLASH=ON",
+                "-DSTRATA_KEEP_SYMBOLS=ON",
+                "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+                "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+                "-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache"
+            ],
+            "build_targets": [
+                "strata"
+            ],
+            "use_boringssl_source_cache": false,
+            "ccache": {
+                "enabled": true,
+                "budget_category": "strata_ccache",
+                "key_prefix": "strata-win2022-x64-cuda-13",
+                "max_size": "2.5G"
+            },
+            "required_core_exes": [
+                "strata.exe"
+            ],
+            "required_bin_dlls": [],
+            "features": {
+                "signed_control_manifest": true,
+                "no_handover_wrapper": true,
+                "no_control_update_wrapper": true,
+                "hy4_flash": true,
+                "native_experts": true,
+                "ptx_compute_120": true
+            }
+        }
+    }
+}

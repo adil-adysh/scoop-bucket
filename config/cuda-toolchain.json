@@ -1,0 +1,89 @@
+{
+    "schema_version": 1,
+    "infra_revision": 1,
+    "upstream_reference": {
+        "repo": "ggml-org/llama.cpp",
+        "branch": "master",
+        "commit": "0df40737cdbfc607aab2f21a5b75eec6d36be656",
+        "commit_date": "2026-12-02T12:04:31Z",
+        "watched_paths": [
+            ".github/workflows/release.yml",
+            ".github/workflows/build-cuda-windows.yml",
+            ".github/actions/windows-setup-cuda/action.yml",
+            ".github/actions/ccache-clear/action.yml",
+            "scripts/ccache-clear.sh",
+            "ggml/src/ggml-cuda/CMakeLists.txt",
+            "vendor/cpp-httplib/CMakeLists.txt"
+        ]
+    },
+    "cuda": {
+        "major_version": "13",
+        "toolkit_version": "13.5.0",
+        "redistrib_manifest_url": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json",
+        "components": [
+            "cuda_crt",
+            "cuda_cudart",
+            "cuda_nvcc",
+            "cuda_nvrtc",
+            "libcublas",
+            "libnvvm",
+            "cuda_nvtx",
+            "cuda_profiler_api",
+            "visual_studio_integration",
+            "cccl",
+            "cuda_nvml_dev"
+        ],
+        "runtime_dlls": [
+            "cudart64_13.dll",
+            "cublas64_13.dll",
+            "cublasLt64_13.dll"
+        ],
+        "architectures": "75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;120a-real;121a-real",
+        "min_driver_minor_compat": "580.65",
+        "verified_driver": "610.62",
+        "driver_compatibility_notes": "CUDA 13.x minor-version compatibility supports NVIDIA R580+ drivers (>= 580.65). Native SASS targets (86-real, 89-real, 120a-real) run directly on RTX 5060 (driver 610.62 / CUDA UMD 13.3); virtual PTX targets (75-virtual, 80-virtual, 90-virtual) require a driver PTX JIT supporting the toolkit's PTX ISA."
+    },
+    "toolchain": {
+        "runner": "windows-2022",
+        "arch": "x64",
+        "vs_edition": "Enterprise",
+        "vcvars_arch": "x64",
+        "generator": "Ninja Multi-Config",
+        "build_type": "Release",
+        "compiler_family": "MSVC-19.44-VS2022",
+        "ninja_package": "ninja"
+    },
+    "dependencies": {
+        "boringssl": {
+            "version": "0.20261105.0",
+            "url": "https://github.com/google/boringssl/archive/refs/tags/0.20261105.0.tar.gz",
+            "sha256": "2df2b287f3406a3d2f7f51dccb82cffbddf6cf981811e8edcfffe8fbf02c3ac4"
+        }
+    },
+    "cache": {
+        "schema_version": "v1",
+        "actions_quota_gb": 10.0,
+        "target_aggregate_gb": 8.0,
+        "reserved_capacity_gb": 2.0,
+        "ccache_action_sha": "f09c25b45002a07be2955cbe52e8cee55643f89d",
+        "ccache_variant": "ccache",
+        "evict_old_files": "1d",
+        "budgets_gb": {
+            "shared_cuda": 2.0,
+            "scion_ccache": 2.5,
+            "strata_ccache": 2.5,
+            "shared_deps": 0.5,
+            "test_fixtures": 0.5
+        }
+    },
+    "actions": {
+        "checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "setup_python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+        "upload_artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "download_artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "github_script": "3a2844b7e9c422d3c10d22962f4752f3646cd9",
+        "ccache": "f09c25b45002a07be2955cbe52e8cee55643f89d",
+        "scoop_installer_ref": "1e2f334083d609986d8c8bc9e31ae8e87c39fab4"
+    }
+}
