@@ -1,0 +1,95 @@
+name: Update Scion llama.cpp Manifest
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-llama-cpp-scion
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Check upstream Scion and update manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+
+      - name: Run unit tests
+        run: python3 -B scripts/test_update_llama_cpp_scion.py
+
+      - name: Trigger Windows CUDA build if upstream scion-base advanced
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          upstream_sha="$(gh api repos/sky-is-green/scion-llama.cpp/commits/scion-base --jq .sha)"
+          if [ -z "$upstream_sha" ]; then
+            echo "Could not resolve upstream scion-base commit."
+            exit 0
+          fi
+          current_sha="$(python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ.get("GH_TOKEN", "")
+          headers = {"Accept": "application/vnd.github+json"}
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+          req = urllib.request.Request(
+              "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30",
+              headers=headers,
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.load(resp)
+          for rel in releases:
+              if rel.get("draft") or rel.get("prerelease"):
+                  continue
+              if not rel.get("tag_name", "").startswith("scion-b"):
+                  continue
+              for asset in rel.get("assets", []):
+                  if asset.get("name") == "BUILD-INFO.json":
+                      with urllib.request.urlopen(asset["browser_download_url"], timeout=30) as r:
+                          print(json.load(r).get("upstream_commit", ""))
+                          raise SystemExit(0)
+          PY
+          )"
+          echo "Upstream scion-base: $upstream_sha | Current release: ${current_sha:-none}"
+          if [ "$upstream_sha" != "$current_sha" ]; then
+            active="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status in_progress --json databaseId --jq 'length')"
+            queued="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status queued --json databaseId --jq 'length')"
+            if [ "${active:-0}" -eq 0 ] && [ "${queued:-0}" -eq 0 ]; then
+              echo "Dispatching build-llama-cpp-scion.yml for $upstream_sha"
+              gh workflow run build-llama-cpp-scion.yml \
+                --repo "${{ github.repository }}" \
+                -f upstream_ref="$upstream_sha" \
+                -f publish=true || echo "Workflow dispatch skipped or unauthorized."
+            else
+              echo "A Scion build workflow run is already active/queued."
+            fi
+          fi
+
+      - name: Update bucket/llama-cpp-scion-cuda.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/update_llama_cpp_scion.py --output bucket/llama-cpp-scion-cuda.json
+
+      - name: Commit and push manifest changes
+        run: |
+          if git diff --quiet bucket/llama-cpp-scion-cuda.json; then
+            echo "No changes to bucket/llama-cpp-scion-cuda.json"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add bucket/llama-cpp-scion-cuda.json
+            git commit -m "Update llama-cpp-scion-cuda to $(python3 -c 'import json; print(json.load(open("bucket/llama-cpp-scion-cuda.json"))["version"])')"
+            git push
+          fi

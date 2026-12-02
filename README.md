@@ -208,7 +208,62 @@ llama-prism-server `
 - **No GPU listed by `--list-devices`**: Confirm your NVIDIA driver supports CUDA 13.3 (`nvidia-smi`), and run `scoop reset llama-cpp-prism-cuda` if shims/junctions were disturbed.
 - **Model cache location**: Keep downloaded GGUF files in your Hugging Face cache or outside Scoop's versioned app directory so `scoop update`, `scoop reset`, and `scoop uninstall` never touch them.
 
+### llama-cpp-scion-cuda (Scion llama.cpp, Windows x64 CUDA 13.3)
+
+`llama-cpp-scion-cuda` packages the [`sky-is-green/scion-llama.cpp`](https://github.com/sky-is-green/scion-llama.cpp) inference runtime (`scion-base` branch) with custom Scion GGUF tensor types (`Q2_0_G128` = 142, `TQ1_0_G128` = 143, `Q4_0_G128` = 147), correction tensor support (`.lora_a`/`.lora_b`), MTP speculative decoding, FlashAttention, BoringSSL HTTPS (`-hf` downloads), and native NVIDIA Blackwell (`sm_120a`) + Ampere/Ada (`sm_86`, `sm_89`) + PTX forward-compatible (`sm_75`, `sm_80`, `sm_90`) CUDA 13.3 support.
+
+Upstream `scion-v1.0.0` only ships a CUDA 12.4 preview archive that omits `libssl-3-x64.dll` / `libcrypto-3-x64.dll` (`0xC0000135` on clean Windows), targets `sm_75..sm_89` without native `sm_120a`, and disables FlashAttention. This package distributes clean, patch-free builds from pinned upstream commits generated via [`.github/workflows/build-llama-cpp-scion.yml`](.github/workflows/build-llama-cpp-scion.yml) with `BUILD-INFO.json` and `SHA256SUMS.txt` provenance.
+
+#### Requirements & Compatibility
+
+- Windows x64 (`x86_64`)
+- NVIDIA GPU with a driver supporting CUDA 13.3 (CUDA runtime DLLs `cudart64_13.dll`, `cublas64_13.dll`, and `cublasLt64_13.dll` are bundled privately inside the Scoop app directory)
+
+#### Install, Update, Reset, and Uninstall
+
+```powershell
+# Install Scion alongside standard llama.cpp-cu13 or llama-cpp-prism-cuda
+scoop install adil-adysh/llama-cpp-scion-cuda
+
+# Update to a newer release
+scoop update llama-cpp-scion-cuda
+
+# Reset junctions and shims
+scoop reset llama-cpp-scion-cuda
+
+# Uninstall without affecting standard llama.cpp, PrismML, Strata, or HF caches
+scoop uninstall llama-cpp-scion-cuda
+```
+
+#### Coexistence & Namespaced Aliases
+
+All Scion executables are exposed strictly under the `llama-scion*` namespace (49 tools including `llama-scion`, `llama-scion-cli`, `llama-scion-server`, `llama-scion-bench`, `llama-scion-quantize`, `llama-scion-perplexity`, `llama-scion-imatrix`, `llama-scion-tokenize`, `llama-scion-embedding`, `llama-scion-rpc-server`, and `llama-scion-gemv-bench`) so `llama-*` (`llama.cpp-cu13`), `llama-prism*` (`llama-cpp-prism-cuda`), and `strata` coexist cleanly:
+
+```powershell
+llama-cli --version        # Standard llama.cpp
+llama-prism-cli --version  # PrismML llama.cpp
+llama-scion-cli --version  # Scion llama.cpp
+```
+
+#### Running Scion Models & Known GGUF Compatibility
+
+- Native Scion GGUFs with types `142` (`Q2_0_G128`), `143` (`TQ1_0_G128`), and `147` (`Q4_0_G128`) run directly on GPU/CPU, e.g. on 8 GB VRAM laptops using `-ncmoe 25` or `--cpu-moe`:
+  ```powershell
+  llama-scion-cli -m path\to\Scion-35B-A3B.gguf -ngl 99 -ncmoe 25 -fa on -c 4096 -st -p "Hello"
+  ```
+- Optional MTP speculative decoding uses `-md path\to\Scion-35B-A3B-mtp-drafter.gguf`.
+- **Legacy type 43 note**: Older `Scion-35B-A3B-PQ2_0-corr.gguf` uploads store `.lora_a`/`.lora_b` correction tensors as legacy GGUF type `43`, which upstream `scion-base` reassigned to `F8_E4M3`. Retype them losslessly (`43 -> 142`) with upstream [`scripts/scion/retype_gguf.py`](https://github.com/sky-is-green/scion-llama.cpp/blob/scion-base/scripts/scion/retype_gguf.py) before running.
+
+#### Inference Server
+
+```powershell
+llama-scion-server -m path\to\Scion-35B-A3B.gguf -ngl 99 -ncmoe 25 -fa on --host 127.0.0.1 --port 8082
+```
+
+Exposes `/health`, `/v1/models`, and OpenAI-compatible `/v1/chat/completions`.
+
 ## Maintainer Automation
+- **`.github/workflows/build-llama-cpp-scion.yml` & `.github/workflows/update-llama-cpp-scion.yml`**: Clean CUDA 13.3 (`sm_120a` + BoringSSL) artifact builder and daily manifest updater (`scripts/update_llama_cpp_scion.py`).
 
 The manifests in this bucket are managed and kept up to date automatically:
 - **`git-explain` Updater**: A scheduled GitHub Actions workflow runs daily (and can be triggered manually via `workflow_dispatch`) to detect new stable GitHub releases (`vX.Y.Z`).
