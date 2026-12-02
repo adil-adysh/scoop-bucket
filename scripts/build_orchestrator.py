@@ -268,27 +268,41 @@ def parse_ccache_logfile(log_path: Path) -> dict[str, int]:
         return counts
 
     pid_lang: dict[str, str] = {}
+    pid_outcome: dict[str, str] = {}
     line_re = re.compile(r"^\[[^\]]+\s+(\d+)\]\s+(.*)$")
     for raw_line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
         m = line_re.match(raw_line)
         if not m:
             continue
         pid, body = m.group(1), m.group(2)
-        if body.startswith("Command line:"):
-            lower = body.lower()
-            if "nvcc" in lower or re.search(r"\.(?:cu)\b", lower) or " -x cu " in lower:
+        lower = body.lower()
+        if body.startswith("Compiler type:"):
+            if "nvcc" in lower:
                 pid_lang[pid] = "cuda"
-            else:
+            elif pid not in pid_lang:
+                pid_lang[pid] = "c_cxx"
+        elif body.startswith("Source file:"):
+            if re.search(r"\.cu(?:["'"'"'\s]|$)", lower):
+                pid_lang[pid] = "cuda"
+            elif pid not in pid_lang:
+                pid_lang[pid] = "c_cxx"
+        elif body.startswith("Command line:"):
+            if "nvcc" in lower or re.search(r"\.cu\b", lower) or " -x cu " in lower:
+                pid_lang[pid] = "cuda"
+            elif pid not in pid_lang:
                 pid_lang[pid] = "c_cxx"
         elif body.startswith("Result:"):
             result = body.split(":", 1)[1].strip().lower()
-            lang = pid_lang.get(pid, "c_cxx")
             if "hit" in result:
-                counts[f"{lang}_hits"] += 1
-            elif "miss" in result:
-                counts[f"{lang}_misses"] += 1
-            elif result not in ("called_for_link", "called_for_preprocessing"):
-                counts[f"{lang}_uncacheable"] += 1
+                pid_outcome[pid] = "hits"
+            elif "miss" in result and pid_outcome.get(pid) != "hits":
+                pid_outcome[pid] = "misses"
+            elif result not in ("called_for_link", "called_for_preprocessing") and pid not in pid_outcome:
+                pid_outcome[pid] = "uncacheable"
+
+    for pid, outcome in pid_outcome.items():
+        lang = pid_lang.get(pid, "c_cxx")
+        counts[f"{lang}_{outcome}"] += 1
     return counts
 
 

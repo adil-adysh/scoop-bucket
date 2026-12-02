@@ -270,10 +270,11 @@ jobs:
           }
 
           $buildCmd = "call `"$vcvars`" x64 && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
-          $ccacheLog = Join-Path $env:RUNNER_TEMP "ccache-build-$($env:GITHUB_RUN_ID).log"
+          $ccacheLog = (Join-Path $env:RUNNER_TEMP "ccache-build-$($env:GITHUB_RUN_ID).log") -replace '\\', '/'
           Remove-Item -LiteralPath $ccacheLog -Force -ErrorAction SilentlyContinue
           if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') {
             $env:CCACHE_LOGFILE = $ccacheLog
+            ccache --set-config="log_file=$ccacheLog" | Out-Null
           }
           try {
             $bldCode = Invoke-CmdStream $buildCmd
@@ -292,6 +293,9 @@ jobs:
             }
           } finally {
             Remove-Item Env:CCACHE_LOGFILE -ErrorAction SilentlyContinue
+            if ($ccacheAvailable) {
+              ccache --set-config="log_file=" | Out-Null
+            }
           }
           $sw.Stop()
 
@@ -299,14 +303,18 @@ jobs:
           $langStats = @{ c_cxx_hits = 0; c_cxx_misses = 0; c_cxx_uncacheable = 0; cuda_hits = 0; cuda_misses = 0; cuda_uncacheable = 0 }
           if ($ccacheAvailable) {
             $statsText = (ccache --print-stats 2>$null | Out-String)
-            if (-not $statsText) { $statsText = (ccache -s 2>$null | Out-String) }
+            $humanStats = (ccache -s 2>$null | Out-String)
             $directHits = if ($statsText -match 'direct_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
             $preHits = if ($statsText -match 'preprocessed_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
             $hits = $directHits + $preHits
-            if ($hits -eq 0 -and $statsText -match 'Hits:\s+(\d+)') { $hits = [int]$Matches[1] }
+            if ($hits -eq 0 -and $humanStats -match 'Hits:\s+(\d+)') { $hits = [int]$Matches[1] }
             if ($statsText -match 'cache_miss\s+(\d+)') { $misses = [int]$Matches[1] }
-            elseif ($statsText -match 'Misses:\s+(\d+)') { $misses = [int]$Matches[1] }
-            if ($statsText -match 'Cache size[^:]*:\s*([^\r\n]+)') { $csize = $Matches[1].Trim() }
+            elseif ($humanStats -match 'Misses:\s+(\d+)') { $misses = [int]$Matches[1] }
+            if ($humanStats -match 'Cache size[^:]*:\s*([^\r\n]+)') {
+              $csize = $Matches[1].Trim()
+            } elseif ($statsText -match 'cache_size_kibibyte\s+(\d+)') {
+              $csize = "$([math]::Round([double]$Matches[1] / 1024.0, 1)) MiB"
+            }
             if (Test-Path -LiteralPath $ccacheLog) {
               $parsed = (python -B bucket-repo/scripts/build_orchestrator.py parse-ccache-log --log-file $ccacheLog | Out-String | ConvertFrom-Json)
               $langStats.c_cxx_hits = [int]$parsed.c_cxx_hits
@@ -315,13 +323,17 @@ jobs:
               $langStats.cuda_hits = [int]$parsed.cuda_hits
               $langStats.cuda_misses = [int]$parsed.cuda_misses
               $langStats.cuda_uncacheable = [int]$parsed.cuda_uncacheable
+              if ($langStats.c_cxx_hits + $langStats.c_cxx_misses + $langStats.cuda_hits + $langStats.cuda_misses -eq 0) {
+                Write-Host "ccache log sample (0 parsed):"
+                Get-Content -LiteralPath $ccacheLog -TotalCount 10 | Write-Host
+              }
               Remove-Item -LiteralPath $ccacheLog -Force -ErrorAction SilentlyContinue
             }
-            ccache -s
+            Write-Output $humanStats
           }
 
           $statsObj = [ordered]@{
-            cache_hit          = ("${{ steps.ccache.outputs.cache-hit }}" -eq 'true')
+            cache_hit          = (("${{ steps.ccache.outputs.cache-hit }}" -eq 'true') -or ($hits -gt 0))
             cuda_ccache        = $cudaCcacheUsed
             hits               = $hits
             misses             = $misses
