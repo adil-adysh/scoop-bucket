@@ -290,7 +290,7 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $scoopRoot 'buckets\versions'))) {
         Invoke-Scoop @('bucket', 'add', 'versions') | Out-Null
     }
-    Invoke-Scoop @('bucket', 'add', 'adil-adysh', $tempBucket) | Out-Null
+    Invoke-Scoop @('bucket', 'add', 'adil-adysh', ([uri]::new($tempBucket).AbsoluteUri)) | Out-Null
 
     Write-Host '=== Scenario A: Coexistence with standard llama.cpp-cu13 + jq, install older release, upgrade, synthetic GGUF, server, reset, uninstall ==='
     Invoke-Scoop @('install', 'main/jq', 'versions/llama.cpp-cu13') | Out-Null
