@@ -365,7 +365,8 @@ try {
     if ($quantHelp.Output -notmatch 'allowed quantization types') {
         throw "llama-scion-quantize --help did not print expected usage:`n$($quantHelp.Output)"
     }
-    Invoke-Captured -FilePath 'llama-scion-cli' -Arguments @('--list-devices') | Out-Null
+    $devRes = Invoke-Captured -FilePath 'llama-scion-cli' -Arguments @('--list-devices')
+    Write-Host "Scion --list-devices:`n$($devRes.Output)"
 
     # Confirm BUILD-INFO.json present inside installed current dir
     $scionCurrent = Join-Path $scoopRoot 'apps\llama-cpp-scion-cuda\current'
@@ -381,9 +382,13 @@ try {
     # Synthetic GGUF test with custom Scion types 142 (Q2_0_G128), 143 (TQ1_0_G128), 147 (Q4_0_G128)
     $tinyGguf = Join-Path $TestRoot 'tiny-scion-types.gguf'
     New-SyntheticScionGguf -OutputPath $tinyGguf
-    $scionRun = Invoke-Captured -FilePath 'llama-scion-completion' -Arguments @('-m', $tinyGguf, '-ngl', '0', '-c', '128', '-n', '2', '-p', 'hi', '--no-conversation')
-    if ($scionRun.Output -notmatch 'common_perf_print') {
-        throw "llama-scion-completion did not complete inference on synthetic custom GGUF:`n$($scionRun.Output)"
+    $scionOut = (& llama-scion-completion -m $tinyGguf -ngl 0 -c 128 -n 2 -p 'hi' --no-conversation 2>&1 | Out-String)
+    $scionCode = $LASTEXITCODE
+    if ($scionCode -ne 0 -or $scionOut -notmatch 'common_perf_print') {
+        $directExe = Join-Path $scionCurrent 'llama-completion.exe'
+        $directOut = (& $directExe -m $tinyGguf -ngl 0 -c 128 -n 2 -p 'hi' --no-conversation --verbose 2>&1 | Out-String)
+        $directCode = $LASTEXITCODE
+        throw "llama-scion-completion did not complete inference (shim exit=$scionCode, direct exit=$directCode):`n--- SHIM ---`n$scionOut`n--- DIRECT ---`n$directOut"
     }
     $stdReject = Invoke-Captured -FilePath 'llama-completion' -Arguments @('-m', $tinyGguf, '-ngl', '0', '-c', '128', '-n', '1', '-p', 'hi', '--no-conversation') -AllowFailure
     if ($stdReject.ExitCode -eq 0) {
