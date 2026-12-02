@@ -24,7 +24,7 @@ runs:
     - name: Clear obsolete ccache entries
       shell: bash
       run: |
-        bash "${{ github.action_path }}/../../scripts/ccache-clear.sh" \
+        bash "${{ github.action_path }}/../../../scripts/ccache-clear.sh" \
           --key "${{ inputs.key }}" \
           --older "${{ inputs.older }}" \
           --min "${{ inputs.min }}" \

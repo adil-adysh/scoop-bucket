@@ -36,7 +36,8 @@ runs:
       id: plan
       shell: pwsh
       run: |
-        $argsList = @('-B', "${{ github.action_path }}/../../scripts/cuda_toolkit_provision.py", '--cuda-root', "${{ inputs.cuda_root }}", '--plan-only', '--github-output', $env:GITHUB_OUTPUT)
+        $scriptPath = [System.IO.Path]::GetFullPath((Join-Path "${{ github.action_path }}" "../../../scripts/cuda_toolkit_provision.py"))
+        $argsList = @('-B', $scriptPath, '--cuda-root', "${{ inputs.cuda_root }}", '--plan-only', '--github-output', $env:GITHUB_OUTPUT)
         if ("${{ inputs.toolkit_version }}".Trim()) {
           $argsList += @('--toolkit-version', "${{ inputs.toolkit_version }}".Trim())
         }
@@ -54,7 +55,8 @@ runs:
       if: ${{ steps.restore-cuda.outputs.cache-hit != 'true' }}
       shell: pwsh
       run: |
-        $argsList = @('-B', "${{ github.action_path }}/../../scripts/cuda_toolkit_provision.py", '--cuda-root', "${{ inputs.cuda_root }}")
+        $scriptPath = [System.IO.Path]::GetFullPath((Join-Path "${{ github.action_path }}" "../../../scripts/cuda_toolkit_provision.py"))
+        $argsList = @('-B', $scriptPath, '--cuda-root', "${{ inputs.cuda_root }}")
         if ("${{ inputs.toolkit_version }}".Trim()) {
           $argsList += @('--toolkit-version', "${{ inputs.toolkit_version }}".Trim())
         }
