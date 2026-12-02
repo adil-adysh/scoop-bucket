@@ -1,0 +1,85 @@
+# Adapted from ggml-org/llama.cpp (.github/actions/windows-setup-cuda/action.yml at commit 0df40737cdbfc607aab2f21a5b75eec6d36be656, MIT License)
+name: "Windows - Setup CUDA Toolkit (Verified & Cached)"
+description: "Download, SHA-256 verify, cache, and configure CUDA Toolkit redistributables from centralized toolchain config"
+inputs:
+  toolkit_version:
+    description: "Optional CUDA Toolkit version override (defaults to config/cuda-toolchain.json)"
+    required: false
+    default: ""
+  restore_cache:
+    description: "Whether to restore the shared CUDA toolkit cache (set false for clean builds)"
+    required: false
+    default: "true"
+  save_cache:
+    description: "Whether to save the shared CUDA toolkit cache"
+    required: false
+    default: "true"
+  cuda_root:
+    description: "Installation directory for CUDA Toolkit"
+    required: false
+    default: "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13"
+outputs:
+  toolkit_version:
+    description: "Resolved CUDA Toolkit version"
+    value: ${{ steps.plan.outputs.toolkit_version }}
+  cache_key:
+    description: "Resolved shared CUDA cache key"
+    value: ${{ steps.plan.outputs.cache_key }}
+  cache_hit:
+    description: "Whether the CUDA Toolkit was restored from shared cache"
+    value: ${{ steps.restore-cuda.outputs.cache-hit || 'false' }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve verified CUDA redistrib plan and cache key
+      id: plan
+      shell: pwsh
+      run: |
+        $scriptPath = [System.IO.Path]::GetFullPath((Join-Path "${{ github.action_path }}" "../../../scripts/cuda_toolkit_provision.py"))
+        $argsList = @('-B', $scriptPath, '--cuda-root', "${{ inputs.cuda_root }}", '--plan-only', '--github-output', $env:GITHUB_OUTPUT)
+        if ("${{ inputs.toolkit_version }}".Trim()) {
+          $argsList += @('--toolkit-version', "${{ inputs.toolkit_version }}".Trim())
+        }
+        python @argsList
+
+    - name: Restore shared CUDA Toolkit cache
+      id: restore-cuda
+      if: ${{ inputs.restore_cache == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cuda_root }}
+        key: ${{ steps.plan.outputs.cache_key }}
+
+    - name: Provision and SHA-256 verify CUDA Toolkit on cache miss
+      if: ${{ steps.restore-cuda.outputs.cache-hit != 'true' }}
+      shell: pwsh
+      run: |
+        $scriptPath = [System.IO.Path]::GetFullPath((Join-Path "${{ github.action_path }}" "../../../scripts/cuda_toolkit_provision.py"))
+        $argsList = @('-B', $scriptPath, '--cuda-root', "${{ inputs.cuda_root }}")
+        if ("${{ inputs.toolkit_version }}".Trim()) {
+          $argsList += @('--toolkit-version', "${{ inputs.toolkit_version }}".Trim())
+        }
+        python @argsList
+
+    - name: Save shared CUDA Toolkit cache
+      if: ${{ inputs.save_cache == 'true' && steps.restore-cuda.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cuda_root }}
+        key: ${{ steps.plan.outputs.cache_key }}
+
+    - name: Export CUDA environment paths
+      shell: pwsh
+      run: |
+        $cudaRoot = "${{ inputs.cuda_root }}"
+        $binX64 = Join-Path $cudaRoot "bin\x64"
+        $binRoot = Join-Path $cudaRoot "bin"
+        if (Test-Path -LiteralPath $binX64) {
+          $binX64 | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        }
+        if (Test-Path -LiteralPath $binRoot) {
+          $binRoot | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        }
+        "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CUDAToolkit_ROOT=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

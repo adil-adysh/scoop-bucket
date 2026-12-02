@@ -3,6 +3,7 @@ param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$ManifestPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'bucket\llama-cpp-scion-cuda.json'),
     [string]$PreviousTag = 'scion-b12389-2089cd1',
+    [string]$CandidateArtifactDir = '',
     [string]$TestRoot = (Join-Path ([System.IO.Path]::GetTempPath()) "scoop-scion-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))")
 )
 
@@ -217,6 +218,39 @@ $origEnv = @{
 $origUserPath = if ($env:GITHUB_ACTIONS -ne 'true') {
     [Environment]::GetEnvironmentVariable('PATH', 'User')
 } else { $null }
+$scoopConfigPath = Join-Path $HOME '.config\scoop\config.json'
+$origScoopConfig = if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $scoopConfigPath)) {
+    Get-Content -LiteralPath $scoopConfigPath -Raw
+} else { $null }
+
+$targetManifestFile = $ManifestPath
+if ($CandidateArtifactDir) {
+    $candBuildInfoPath = Join-Path $CandidateArtifactDir 'BUILD-INFO.json'
+    if (-not (Test-Path -LiteralPath $candBuildInfoPath)) {
+        throw "Candidate artifact BUILD-INFO.json not found under $CandidateArtifactDir"
+    }
+    $candInfo = Get-Content -LiteralPath $candBuildInfoPath -Raw | ConvertFrom-Json
+    $candBinZip = Get-ChildItem -LiteralPath $CandidateArtifactDir -Filter "llama-scion-$($candInfo.version)-bin-win-cuda-*.zip" | Select-Object -First 1
+    $candCudartZip = Get-ChildItem -LiteralPath $CandidateArtifactDir -Filter "cudart-llama-bin-win-cuda-*.zip" | Select-Object -First 1
+    if (-not $candBinZip -or -not $candCudartZip) {
+        throw "Missing candidate binary or cudart zip in $CandidateArtifactDir"
+    }
+    $candManifestObj = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+    $candManifestObj.version = $candInfo.version
+    $candManifestObj.architecture.'64bit'.url = @(
+        ([uri]::new($candBinZip.FullName)).AbsoluteUri,
+        ([uri]::new($candCudartZip.FullName)).AbsoluteUri
+    )
+    $candManifestObj.architecture.'64bit'.hash = @(
+        (Get-FileHash -LiteralPath $candBinZip.FullName -Algorithm SHA256).Hash.ToLower(),
+        (Get-FileHash -LiteralPath $candCudartZip.FullName -Algorithm SHA256).Hash.ToLower()
+    )
+    $stagedCandidateManifest = Join-Path $TestRoot 'candidate-llama-cpp-scion-cuda.json'
+    New-Item -ItemType Directory -Force -Path $TestRoot | Out-Null
+    $candManifestObj | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $stagedCandidateManifest -Encoding utf8
+    $targetManifestFile = $stagedCandidateManifest
+    $TargetVersion = $candInfo.version
+}
 
 $cacheDirs = @(
     $(if ($env:HF_HOME) { $env:HF_HOME } else { Join-Path $HOME '.cache\huggingface' }),
@@ -237,11 +271,19 @@ try {
     # Create a scratch git-backed bucket copy containing the previous Scion manifest so
     # scoop install + scoop update exercises the authentic Scoop bucket upgrade path.
     $prevManifestPath = Join-Path $tempBucket 'bucket\llama-cpp-scion-cuda.json'
-    Invoke-Captured -FilePath 'python' -Arguments @(
-        '-B', (Join-Path $RepoRoot 'scripts\update_llama_cpp_scion.py'),
-        '--tag', $PreviousTag,
-        '--output', $prevManifestPath
-    ) | Out-Null
+    if ($CandidateArtifactDir) {
+        # Upgrade from current production manifest -> newly built candidate manifest
+        Copy-Item -LiteralPath $ManifestPath -Destination $prevManifestPath -Force
+        $initialVersionPattern = '12389|12397|2089cd1|6c727e0'
+    }
+    else {
+        Invoke-Captured -FilePath 'python' -Arguments @(
+            '-B', (Join-Path $RepoRoot 'scripts\update_llama_cpp_scion.py'),
+            '--tag', $PreviousTag,
+            '--output', $prevManifestPath
+        ) | Out-Null
+        $initialVersionPattern = '12389|2089cd1'
+    }
     Invoke-Captured -FilePath 'git' -Arguments @('-C', $tempBucket, 'init', '-b', 'main') | Out-Null
     Invoke-Captured -FilePath 'git' -Arguments @('-C', $tempBucket, 'config', 'user.name', 'Test') | Out-Null
     Invoke-Captured -FilePath 'git' -Arguments @('-C', $tempBucket, 'config', 'user.email', 'test@example.com') | Out-Null
@@ -304,8 +346,8 @@ try {
     Invoke-Scoop @('install', 'adil-adysh/llama-cpp-scion-cuda') | Out-Null
 
     $prevVerOut = (Invoke-Captured -FilePath 'llama-scion-cli' -Arguments @('--version')).Output
-    if ($prevVerOut -notmatch '12389|2089cd1') {
-        throw "Expected previous Scion version b12389-2089cd1, got: $prevVerOut"
+    if ($prevVerOut -notmatch $initialVersionPattern) {
+        throw "Expected previous Scion version matching '$initialVersionPattern', got: $prevVerOut"
     }
 
     # Verify persist/models survives upgrade
@@ -315,7 +357,7 @@ try {
     Set-Content -LiteralPath $markerFile -Value 'keep-across-upgrade' -Encoding utf8
 
     # Advance tempBucket to target manifest and run real scoop update + upgrade
-    Copy-Item -LiteralPath $ManifestPath -Destination $prevManifestPath -Force
+    Copy-Item -LiteralPath $targetManifestFile -Destination $prevManifestPath -Force
     Invoke-Captured -FilePath 'git' -Arguments @('-C', $tempBucket, 'add', 'bucket/llama-cpp-scion-cuda.json') | Out-Null
     Invoke-Captured -FilePath 'git' -Arguments @('-C', $tempBucket, 'commit', '-m', "Update to $TargetVersion") | Out-Null
     Invoke-Scoop @('update') | Out-Null
@@ -496,6 +538,9 @@ finally {
     $env:PATH = $origEnv.PATH
     if ($null -ne $origUserPath -or ($env:GITHUB_ACTIONS -ne 'true')) {
         [Environment]::SetEnvironmentVariable('PATH', $origUserPath, 'User')
+    }
+    if ($null -ne $origScoopConfig) {
+        Set-Content -LiteralPath $scoopConfigPath -Value $origScoopConfig -Encoding utf8
     }
     $cacheAfter = Get-CacheSnapshot -Paths $cacheDirs
     Assert-CachePreserved -Before $cacheBefore -After $cacheAfter

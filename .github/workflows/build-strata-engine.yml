@@ -1,0 +1,125 @@
+name: Build Strata Engine Windows CUDA 13 Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream Niko1221/Strata commit SHA, tag, or branch (empty = main HEAD)"
+        required: false
+        default: ""
+        type: string
+      force_rebuild:
+        description: "Force rebuild even if upstream revision already validated"
+        required: true
+        type: boolean
+        default: true
+      clean_build:
+        description: "Disable cache restoration and saving (clean cold build)"
+        required: true
+        type: boolean
+        default: false
+      save_cache:
+        description: "Save populated CUDA and ccache caches"
+        required: true
+        type: boolean
+        default: true
+      toolkit_override:
+        description: "Optional CUDA Toolkit override"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: build-strata-engine
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Strata engine build eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      reason: ${{ steps.plan.outputs.reason }}
+      upstream_commit: ${{ steps.plan.outputs.upstream_commit }}
+      rebuild_number: ${{ steps.plan.outputs.rebuild_number }}
+      ccache_key: ${{ steps.plan.outputs.ccache_key }}
+    steps:
+      - name: Check out bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Evaluate Strata engine validation eligibility
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(
+            -B scripts/build_orchestrator.py plan
+            --package-id strata
+            --bucket-repo "${{ github.repository }}"
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [ -n "${{ inputs.upstream_ref }}" ]; then
+            args+=(--upstream-ref "${{ inputs.upstream_ref }}")
+          fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            args+=(--force-rebuild)
+          fi
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            args+=(--clean-build)
+          fi
+          if [ -n "${{ inputs.toolkit_override }}" ]; then
+            args+=(--toolkit-override "${{ inputs.toolkit_override }}")
+          fi
+          python3 "${args[@]}"
+
+  build:
+    needs: check
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/reusable-cuda-windows-build.yml
+    permissions:
+      contents: read
+    with:
+      package_id: strata
+      upstream_ref: ${{ needs.check.outputs.upstream_commit }}
+      rebuild_number: ${{ fromJSON(needs.check.outputs.rebuild_number) }}
+      toolkit_override: ${{ inputs.toolkit_override }}
+      clean_build: ${{ inputs.clean_build }}
+      save_cache: ${{ inputs.save_cache && !inputs.clean_build && github.event_name != 'pull_request' }}
+      decision_reason: ${{ needs.check.outputs.reason }}
+
+  cache-housekeeping:
+    name: Enforce Strata ccache and repo storage budget
+    needs: [check, build]
+    if: ${{ needs.check.outputs.should_build == 'true' && inputs.save_cache && !inputs.clean_build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check out bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Clear obsolete Strata ccache generations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        uses: ./.github/actions/ccache-clear
+        with:
+          key: ${{ needs.check.outputs.ccache_key }}
+          min: "1"
+
+      - name: Enforce aggregate cache budget (< 8 GB target)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/enforce_cache_budget.py --summary-file "$GITHUB_STEP_SUMMARY"

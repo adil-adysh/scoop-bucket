@@ -1,183 +1,135 @@
-name: Build Scion llama.cpp Windows CUDA 13.3 Artifacts
+name: Build Scion llama.cpp Windows CUDA 13 Pipeline
 
 on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: "Upstream sky-is-green/scion-llama.cpp tag or commit SHA"
-        required: true
-        default: "6c727e0bccd530dd4cf10ac13bc6b3c219d9f243"
+        description: "Upstream sky-is-green/scion-llama.cpp commit SHA, tag, or branch (empty = scion-base HEAD)"
+        required: false
+        default: ""
+        type: string
       publish:
-        description: "Publish release artifacts to adil-adysh/scoop-bucket Releases"
+        description: "Publish release artifacts and promote Scoop manifest after Scoop lifecycle passes"
         required: true
         type: boolean
         default: false
+      force_rebuild:
+        description: "Force rebuild even if upstream commit and config hash match latest release"
+        required: true
+        type: boolean
+        default: false
+      clean_build:
+        description: "Bypass and skip saving caches (clean cold build)"
+        required: true
+        type: boolean
+        default: false
+      save_cache:
+        description: "Save populated CUDA, BoringSSL, and ccache caches"
+        required: true
+        type: boolean
+        default: true
+      toolkit_override:
+        description: "Optional CUDA Toolkit version override for evaluation (empty = config/cuda-toolchain.json)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
+  actions: write
+  attestations: write
   contents: write
+  id-token: write
 
 concurrency:
-  group: build-llama-cpp-scion-${{ inputs.upstream_ref }}
+  group: build-llama-cpp-scion
   cancel-in-progress: false
 
 jobs:
-  build-windows-cuda:
-    runs-on: windows-2022
-    timeout-minutes: 90
+  check:
+    name: Check Scion build eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      reason: ${{ steps.plan.outputs.reason }}
+      upstream_commit: ${{ steps.plan.outputs.upstream_commit }}
+      rebuild_number: ${{ steps.plan.outputs.rebuild_number }}
+      ccache_key: ${{ steps.plan.outputs.ccache_key }}
     steps:
-      - name: Checkout upstream scion-llama.cpp
+      - name: Check out bucket
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: sky-is-green/scion-llama.cpp
-          ref: ${{ inputs.upstream_ref }}
-          fetch-depth: 0
-          path: src
+          persist-credentials: false
 
-      - name: Install Ninja
-        run: choco install ninja -y
-
-      - name: Install CUDA Toolkit 13.3.1 (verified redistributables)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3'
-          New-Item -ItemType Directory -Force -Path $cudaRoot | Out-Null
-          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
-          $manifest = Invoke-RestMethod "$base/redistrib_13.3.1.json"
-          $work = Join-Path $env:RUNNER_TEMP 'cuda-redist'
-          New-Item -ItemType Directory -Force -Path $work | Out-Null
-          foreach ($pkg in @('cuda_cudart', 'cuda_nvcc', 'cuda_nvrtc', 'libcublas', 'libnvvm', 'cuda_crt', 'cccl', 'cuda_nvtx', 'visual_studio_integration')) {
-            $entry = $manifest.$pkg.'windows-x86_64'
-            if (-not $entry) { throw "Missing windows-x86_64 redist entry for $pkg" }
-            $url = "$base/$($entry.relative_path)"
-            $zip = Join-Path $work (Split-Path $entry.relative_path -Leaf)
-            curl.exe -fsSL -o $zip $url
-            $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-            if ($actual -ne $entry.sha256.ToLower()) {
-              throw "SHA256 mismatch for $pkg ($actual != $($entry.sha256))"
-            }
-            $unzipDir = Join-Path $work $pkg
-            Expand-Archive -LiteralPath $zip -DestinationPath $unzipDir -Force
-            $inner = Get-ChildItem -LiteralPath $unzipDir -Directory | Select-Object -First 1
-            robocopy $inner.FullName $cudaRoot /E /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
-            if ($LASTEXITCODE -ge 8) { throw "robocopy failed for $pkg ($LASTEXITCODE)" }
-          }
-          "$cudaRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CUDAToolkit_ROOT=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Configure and build with CUDA 13.3 and SM120a
-        shell: cmd
-        run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
-          if errorlevel 1 exit /b 1
-          cmake -S src -B build -G Ninja ^
-            -DCMAKE_BUILD_TYPE=Release ^
-            -DBUILD_SHARED_LIBS=ON ^
-            -DGGML_CCACHE=OFF ^
-            -DGGML_NATIVE=OFF ^
-            -DGGML_CUDA=ON ^
-            -DGGML_CUDA_NCCL=OFF ^
-            -DGGML_CUDA_FA=ON ^
-            -DGGML_RPC=ON ^
-            "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real;89-real;90-virtual;120a-real" ^
-            -DLLAMA_OPENSSL=ON ^
-            -DLLAMA_BUILD_BORINGSSL=ON ^
-            -DLLAMA_BUILD_TESTS=OFF ^
-            -DLLAMA_USE_PREBUILT_UI=OFF ^
-            -DLLAMA_BUILD_UI=OFF
-          if errorlevel 1 exit /b 1
-          cmake --build build --parallel %NUMBER_OF_PROCESSORS%
-
-      - name: Package paired flat archives and BUILD-INFO.json
-        id: pack
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $fullSha = (git -C src rev-parse HEAD).Trim()
-          $shortSha = $fullSha.Substring(0, 7)
-          $buildNum = (git -C src rev-list --count HEAD).Trim()
-          $version = "b$buildNum-$shortSha"
-          $tag = "scion-$version"
-          $binZip = "llama-scion-$version-bin-win-cuda-13.3-x64.zip"
-          $cudartZip = "cudart-llama-bin-win-cuda-13.3-x64.zip"
-
-          $stageBin = Join-Path $env:RUNNER_TEMP 'stage-bin'
-          $stageCudart = Join-Path $env:RUNNER_TEMP 'stage-cudart'
-          New-Item -ItemType Directory -Force -Path $stageBin, $stageCudart, 'dist' | Out-Null
-
-          $buildBin = if (Test-Path 'build\bin\Release') { 'build\bin\Release' } else { 'build\bin' }
-          Copy-Item "$buildBin\*.exe" $stageBin
-          Copy-Item "$buildBin\*.dll" -Exclude 'cudart64_*.dll', 'cublas*.dll' $stageBin
-          Copy-Item 'src\LICENSE', 'src\README.md' $stageBin
-
-          $cudaBin = if (Test-Path "$env:CUDA_PATH\bin\x64\cudart64_13.dll") { "$env:CUDA_PATH\bin\x64" } else { "$env:CUDA_PATH\bin" }
-          foreach ($dll in @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) {
-            Copy-Item (Join-Path $cudaBin $dll) $stageCudart
-          }
-
-          $buildInfo = [ordered]@{
-            schema_version     = 1
-            version            = $version
-            tag                = $tag
-            upstream_repo      = 'sky-is-green/scion-llama.cpp'
-            upstream_branch    = 'scion-base'
-            upstream_commit    = $fullSha
-            short_commit       = $shortSha
-            build_number       = [int]$buildNum
-            cuda_version       = '13.3'
-            cuda_toolkit       = '13.3.1'
-            cuda_architectures = '75-virtual;80-virtual;86-real;89-real;90-virtual;120a-real'
-            flash_attention    = $true
-            boringssl          = $true
-            shared_libs        = $true
-            license            = 'MIT'
-          }
-          $buildInfoJson = $buildInfo | ConvertTo-Json -Depth 4
-          Set-Content -LiteralPath (Join-Path $stageBin 'BUILD-INFO.json') -Value $buildInfoJson -Encoding utf8
-          Set-Content -LiteralPath 'dist\BUILD-INFO.json' -Value $buildInfoJson -Encoding utf8
-
-          Compress-Archive -Path "$stageBin\*" -DestinationPath "dist\$binZip" -Force
-          Compress-Archive -Path "$stageCudart\*" -DestinationPath "dist\$cudartZip" -Force
-
-          $sums = @(
-            "$((Get-FileHash "dist\$binZip" -Algorithm SHA256).Hash.ToLower())  $binZip",
-            "$((Get-FileHash "dist\$cudartZip" -Algorithm SHA256).Hash.ToLower())  $cudartZip"
-          )
-          Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value ($sums -join "`n") -Encoding utf8
-
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "bin_zip=$binZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "cudart_zip=$cudartZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Smoke test built binary (--version and --help)
-        shell: pwsh
-        run: |
-          $stageTest = Join-Path $env:RUNNER_TEMP 'smoke-test'
-          Expand-Archive -LiteralPath "dist\${{ steps.pack.outputs.bin_zip }}" -DestinationPath $stageTest -Force
-          Expand-Archive -LiteralPath "dist\${{ steps.pack.outputs.cudart_zip }}" -DestinationPath $stageTest -Force
-          & (Join-Path $stageTest 'llama-cli.exe') --version
-          & (Join-Path $stageTest 'llama-server.exe') --version
-          & (Join-Path $stageTest 'llama-bench.exe') --help | Out-Null
-          & (Join-Path $stageTest 'llama-quantize.exe') --help | Out-Null
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@0fd555c2095f97e2f4b8c3b97288f60cb8732a2c # v7.0.0
-        with:
-          name: scion-windows-cuda-${{ steps.pack.outputs.version }}
-          path: dist/*
-
-      - name: Publish GitHub Release
-        if: ${{ inputs.publish }}
+      - name: Evaluate build eligibility
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.pack.outputs.tag }}" `
-            "dist\${{ steps.pack.outputs.bin_zip }}" `
-            "dist\${{ steps.pack.outputs.cudart_zip }}" `
-            "dist\BUILD-INFO.json" `
-            "dist\SHA256SUMS.txt" `
-            --title "Scion llama.cpp ${{ steps.pack.outputs.version }} (Windows x64 CUDA 13.3 + SM120a)" `
-            --notes "Reproducible Windows x64 CUDA 13.3 + Blackwell SM120a build of pinned \`sky-is-green/scion-llama.cpp\` commit \`${{ inputs.upstream_ref }}\` (MIT licensed, zero downstream source patches)." `
-            --repo "${{ github.repository }}"
+          args=(
+            -B scripts/build_orchestrator.py plan
+            --package-id llama-cpp-scion-cuda
+            --bucket-repo "${{ github.repository }}"
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [ -n "${{ inputs.upstream_ref }}" ]; then
+            args+=(--upstream-ref "${{ inputs.upstream_ref }}")
+          fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            args+=(--force-rebuild)
+          fi
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            args+=(--clean-build)
+          fi
+          if [ -n "${{ inputs.toolkit_override }}" ]; then
+            args+=(--toolkit-override "${{ inputs.toolkit_override }}")
+          fi
+          python3 "${args[@]}"
+
+  build:
+    needs: check
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/reusable-cuda-windows-build.yml
+    permissions:
+      contents: read
+    with:
+      package_id: llama-cpp-scion-cuda
+      upstream_ref: ${{ needs.check.outputs.upstream_commit }}
+      rebuild_number: ${{ fromJSON(needs.check.outputs.rebuild_number) }}
+      toolkit_override: ${{ inputs.toolkit_override }}
+      clean_build: ${{ inputs.clean_build }}
+      save_cache: ${{ inputs.save_cache && !inputs.clean_build && github.event_name != 'pull_request' }}
+      decision_reason: ${{ needs.check.outputs.reason }}
+
+  validate-scoop:
+    needs: [check, build]
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/reusable-scoop-lifecycle.yml
+    permissions:
+      contents: read
+    with:
+      package_id: llama-cpp-scion-cuda
+      artifact_name: ${{ needs.build.outputs.artifact_name }}
+      version: ${{ needs.build.outputs.version }}
+      save_cache: ${{ inputs.save_cache && !inputs.clean_build && github.event_name != 'pull_request' }}
+
+  publish-and-promote:
+    needs: [check, build, validate-scoop]
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/reusable-release-promote.yml
+    permissions:
+      actions: write
+      attestations: write
+      contents: write
+      id-token: write
+    with:
+      package_id: llama-cpp-scion-cuda
+      artifact_name: ${{ needs.build.outputs.artifact_name }}
+      version: ${{ needs.build.outputs.version }}
+      tag: ${{ needs.build.outputs.tag }}
+      bin_zip: ${{ needs.build.outputs.bin_zip }}
+      cudart_zip: ${{ needs.build.outputs.cudart_zip }}
+      ccache_key: ${{ needs.check.outputs.ccache_key }}
+      promote_manifest: ${{ inputs.publish && inputs.toolkit_override == '' && github.event_name != 'pull_request' }}

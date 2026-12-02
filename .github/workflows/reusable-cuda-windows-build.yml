@@ -1,0 +1,422 @@
+name: Reusable Windows CUDA 13 Build & Validation
+
+on:
+  workflow_call:
+    inputs:
+      package_id:
+        description: "Package identifier in config/packages.json"
+        required: true
+        type: string
+      upstream_ref:
+        description: "Pinned upstream commit SHA, tag, or branch"
+        required: true
+        type: string
+      rebuild_number:
+        description: "Toolchain rebuild number (-rN suffix when > 0)"
+        required: false
+        type: number
+        default: 0
+      toolkit_override:
+        description: "Optional CUDA Toolkit version override (e.g. 13.5.0)"
+        required: false
+        type: string
+        default: ""
+      clean_build:
+        description: "Disable cache restoration and run a clean cold build"
+        required: false
+        type: boolean
+        default: false
+      save_cache:
+        description: "Allow saving updated caches (must be false for untrusted PRs)"
+        required: false
+        type: boolean
+        default: false
+      decision_reason:
+        description: "Build trigger reason recorded in metadata and summary"
+        required: false
+        type: string
+        default: "manual"
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+      tag:
+        value: ${{ jobs.build.outputs.tag }}
+      upstream_commit:
+        value: ${{ jobs.build.outputs.upstream_commit }}
+      build_number:
+        value: ${{ jobs.build.outputs.build_number }}
+      bin_zip:
+        value: ${{ jobs.build.outputs.bin_zip }}
+      cudart_zip:
+        value: ${{ jobs.build.outputs.cudart_zip }}
+      artifact_name:
+        value: ${{ jobs.build.outputs.artifact_name }}
+      config_hash:
+        value: ${{ jobs.build.outputs.config_hash }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ inputs.package_id }} (Windows x64 CUDA 13)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      upstream_commit: ${{ steps.meta.outputs.upstream_commit }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      bin_zip: ${{ steps.pack.outputs.bin_zip }}
+      cudart_zip: ${{ steps.pack.outputs.cudart_zip }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      config_hash: ${{ steps.pack.outputs.config_hash }}
+
+    steps:
+      - name: Check out bucket infrastructure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: bucket-repo
+          persist-credentials: false
+
+      - name: Resolve centralized package and toolchain plan
+        id: plan
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @('-B', 'bucket-repo/scripts/toolchain_config.py', "${{ inputs.package_id }}")
+          if ("${{ inputs.toolkit_override }}".Trim()) {
+            $argsList += @('--toolkit-override', "${{ inputs.toolkit_override }}".Trim())
+          }
+          $planJson = (python @argsList | Out-String)
+          $plan = $planJson | ConvertFrom-Json
+          $pkg = $plan.package
+
+          "UPSTREAM_REPO=$($pkg.upstream_repo)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SOURCE_SUBDIR=$($pkg.source_subdir)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAG_PREFIX=$($pkg.tag_prefix)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_KEY=$($plan.ccache_key)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_MAX_SIZE=$($pkg.ccache.max_size)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_ENABLED=$($pkg.ccache.enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "USE_BSSL_CACHE=$($pkg.use_boringssl_source_cache.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BSSL_URL=$($plan.dependencies.boringssl.url)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BSSL_SHA256=$($plan.dependencies.boringssl.sha256)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BSSL_VERSION=$($plan.dependencies.boringssl.version)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CMAKE_OPTIONS=$($plan.cmake_options -join ' ')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BUILD_TARGETS=$($pkg.build_targets -join ' ')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "INFRA_COMMIT=$env:GITHUB_SHA" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "use_bssl=$($pkg.use_boringssl_source_cache.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ccache_key=$($plan.ccache_key)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ccache_max_size=$($pkg.ccache.max_size)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "bssl_key=deps-boringssl-$($plan.dependencies.boringssl.version)-$($plan.dependencies.boringssl.sha256.Substring(0,12))-$($plan.cache.schema_version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Check out upstream source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ inputs.upstream_ref }}
+          fetch-depth: 0
+          path: upstream-src
+          persist-credentials: false
+
+      - name: Resolve pinned source version and build metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fullSha = (git -C upstream-src rev-parse HEAD).Trim()
+          $shortSha = $fullSha.Substring(0, 7)
+          $buildNum = (git -C upstream-src rev-list --count HEAD).Trim()
+          $rebuildNum = [int]"${{ inputs.rebuild_number }}"
+          $version = if ($rebuildNum -gt 0) { "b$buildNum-$shortSha-r$rebuildNum" } else { "b$buildNum-$shortSha" }
+          $tag = "${{ env.TAG_PREFIX }}$version"
+          $artifactName = "${{ inputs.package_id }}-win-cuda13-$version"
+          "upstream_commit=$fullSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "build_number=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Setup verified & cached CUDA Toolkit
+        id: setup_cuda
+        uses: ./bucket-repo/.github/actions/windows-setup-cuda
+        with:
+          toolkit_version: ${{ inputs.toolkit_override }}
+          restore_cache: ${{ !inputs.clean_build }}
+          save_cache: ${{ inputs.save_cache }}
+
+      - name: Restore shared BoringSSL dependency cache
+        id: cache_bssl
+        if: ${{ steps.plan.outputs.use_bssl == 'true' && !inputs.clean_build }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps-src/boringssl
+          key: ${{ steps.plan.outputs.bssl_key }}
+
+      - name: Fetch and SHA-256 verify BoringSSL source
+        if: ${{ steps.plan.outputs.use_bssl == 'true' && steps.cache_bssl.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'deps-src/boringssl' | Out-Null
+          $tgz = Join-Path $env:RUNNER_TEMP 'boringssl.tar.gz'
+          curl.exe -fsSL -L -o $tgz $env:BSSL_URL
+          $actual = (Get-FileHash -LiteralPath $tgz -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:BSSL_SHA256.ToLower()) {
+            throw "BoringSSL SHA256 mismatch: $actual != $env:BSSL_SHA256"
+          }
+          tar -xzf $tgz -C 'deps-src/boringssl' --strip-components=1
+
+      - name: Save shared BoringSSL dependency cache
+        if: ${{ steps.plan.outputs.use_bssl == 'true' && inputs.save_cache && steps.cache_bssl.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps-src/boringssl
+          key: ${{ steps.plan.outputs.bssl_key }}
+
+      - name: Setup ccache (upstream ggml-org/ccache-action)
+        id: ccache
+        uses: ggml-org/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        with:
+          key: ${{ steps.plan.outputs.ccache_key }}
+          restore: ${{ !inputs.clean_build }}
+          save: ${{ inputs.save_cache }}
+          variant: ccache
+          max-size: ${{ steps.plan.outputs.ccache_max_size }}
+          evict-old-files: 1d
+          verbose: 1
+          job-summary: "ccache Statistics (${{ inputs.package_id }})"
+
+      - name: Install Ninja
+        run: choco install ninja -y
+
+      - name: Configure and compile with ccache
+        id: compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat'
+          $srcDir = (Resolve-Path (Join-Path 'upstream-src' $env:SOURCE_SUBDIR)).Path
+          $bldDir = Join-Path $PWD 'build'
+          $extraArgs = @($env:CMAKE_OPTIONS -split ' ' | Where-Object { $_ })
+
+          if ($env:USE_BSSL_CACHE -eq 'true') {
+            $bsslDir = ((Resolve-Path 'deps-src/boringssl').Path) -replace '\\', '/'
+            $extraArgs += "-DFETCHCONTENT_SOURCE_DIR_BORINGSSL=$bsslDir"
+          }
+
+          $ccacheAvailable = $null -ne (Get-Command ccache -ErrorAction SilentlyContinue)
+          $cudaCcacheUsed = $false
+          if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') {
+            ccache -z | Out-Null
+            $env:CCACHE_SLOPPINESS = 'time_macros'
+            if ($extraArgs -notmatch 'CMAKE_C_COMPILER_LAUNCHER') {
+              $extraArgs += '-DCMAKE_C_COMPILER_LAUNCHER=ccache'
+            }
+            if ($extraArgs -notmatch 'CMAKE_CXX_COMPILER_LAUNCHER') {
+              $extraArgs += '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+            }
+            if ($extraArgs -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER') {
+              $extraArgs += '-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache'
+            }
+            $cudaCcacheUsed = $true
+          }
+
+          $targetsArg = if ($env:BUILD_TARGETS.Trim()) { "--target $($env:BUILD_TARGETS)" } else { '' }
+          $ninjaJobs = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS - 1)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+          function Invoke-CmdStream([string]$command) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              & cmd /c $command | Out-Host
+              return [int]$LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $prevPref
+            }
+          }
+
+          $clBanner = (& cmd /c "call `"$vcvars`" x64 >nul && cl 2>&1" | Out-String)
+          $clMatch = [regex]::Match($clBanner, 'Version [0-9]+\.[0-9]+[^\r\n]*')
+          $clLine = if ($clMatch.Success) { $clMatch.Value.Trim() } else { 'MSVC 19.44 (VS 2022 x64)' }
+
+          $cfgCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgs -join ' ')"
+          $cfgCode = Invoke-CmdStream $cfgCmd
+          if ($cfgCode -ne 0 -and $cudaCcacheUsed) {
+            Write-Host "::warning::Configure with CUDA ccache launcher failed; falling back to C/C++ ccache only."
+            $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
+            $cudaCcacheUsed = $false
+            Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
+            $cfgCode = Invoke-CmdStream "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ')"
+            if ($cfgCode -ne 0) { throw "CMake configure failed even after CUDA ccache fallback ($cfgCode)" }
+            $extraArgs = $extraArgsNoCudaCache
+          } elseif ($cfgCode -ne 0) {
+            throw "CMake configure failed ($cfgCode)"
+          }
+
+          $buildCmd = "call `"$vcvars`" x64 && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
+          $bldCode = Invoke-CmdStream $buildCmd
+          if ($bldCode -ne 0 -and $cudaCcacheUsed) {
+            Write-Host "::warning::Build with CUDA ccache launcher failed; retrying cleanly without CMAKE_CUDA_COMPILER_LAUNCHER."
+            $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
+            $cudaCcacheUsed = $false
+            Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
+            $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
+            $bldCode = Invoke-CmdStream $retryCmd
+            if ($bldCode -ne 0) { throw "Build failed ($bldCode)" }
+          } elseif ($bldCode -ne 0) {
+            throw "Build failed ($bldCode)"
+          }
+          $sw.Stop()
+
+          $hits = 0; $misses = 0; $csize = '0'
+          if ($ccacheAvailable) {
+            $statsText = (ccache --print-stats 2>$null | Out-String)
+            if (-not $statsText) { $statsText = (ccache -s 2>$null | Out-String) }
+            $directHits = if ($statsText -match 'direct_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
+            $preHits = if ($statsText -match 'preprocessed_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
+            $hits = $directHits + $preHits
+            if ($hits -eq 0 -and $statsText -match 'Hits:\s+(\d+)') { $hits = [int]$Matches[1] }
+            if ($statsText -match 'cache_miss\s+(\d+)') { $misses = [int]$Matches[1] }
+            elseif ($statsText -match 'Misses:\s+(\d+)') { $misses = [int]$Matches[1] }
+            if ($statsText -match 'Cache size[^:]*:\s*([^\r\n]+)') { $csize = $Matches[1].Trim() }
+            ccache -s
+          }
+
+          $statsObj = [ordered]@{
+            cache_hit          = ("${{ steps.ccache.outputs.cache-hit }}" -eq 'true')
+            cuda_ccache        = $cudaCcacheUsed
+            hits               = $hits
+            misses             = $misses
+            cache_size         = $csize
+            cuda_cache_hit     = ("${{ steps.setup_cuda.outputs.cache_hit }}" -eq 'true')
+            bssl_cache_hit     = ("${{ steps.cache_bssl.outputs.cache-hit }}" -eq 'true')
+          } | ConvertTo-Json -Compress
+
+          "compiler_version=$clLine" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "duration_s=$([int][math]::Round($sw.Elapsed.TotalSeconds))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ccache_stats_json=$statsObj" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Package binaries, CUDA runtime DLLs, and provenance
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @(
+            '-B', 'bucket-repo/scripts/package_build_artifacts.py',
+            '--package-id', "${{ inputs.package_id }}",
+            '--build-dir', 'build',
+            '--source-dir', (Join-Path 'upstream-src' $env:SOURCE_SUBDIR),
+            '--cuda-path', $env:CUDA_PATH,
+            '--dist-dir', 'dist',
+            '--upstream-commit', "${{ steps.meta.outputs.upstream_commit }}",
+            '--build-number', "${{ steps.meta.outputs.build_number }}",
+            '--version', "${{ steps.meta.outputs.version }}",
+            '--tag', "${{ steps.meta.outputs.tag }}",
+            '--rebuild-number', "${{ inputs.rebuild_number }}",
+            '--compiler-version', "${{ steps.compile.outputs.compiler_version }}",
+            '--infra-commit', $env:INFRA_COMMIT,
+            '--ccache-stats-json', '${{ steps.compile.outputs.ccache_stats_json }}',
+            '--decision-reason', "${{ inputs.decision_reason }}",
+            '--build-duration-s', "${{ steps.compile.outputs.duration_s }}",
+            '--github-output', $env:GITHUB_OUTPUT,
+            '--summary-file', $env:GITHUB_STEP_SUMMARY
+          )
+          if ("${{ inputs.toolkit_override }}".Trim()) {
+            $argsList += @('--toolkit-override', "${{ inputs.toolkit_override }}".Trim())
+          }
+          python @argsList
+
+      - name: Validate built binaries and runtime dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'validate-stage'
+          Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath "dist\${{ steps.pack.outputs.bin_zip }}" -DestinationPath $stage -Force
+          Expand-Archive -LiteralPath "dist\${{ steps.pack.outputs.cudart_zip }}" -DestinationPath $stage -Force
+
+          if ("${{ inputs.package_id }}" -eq 'llama-cpp-scion-cuda') {
+            $cli = Join-Path $stage 'llama-cli.exe'
+            $srv = Join-Path $stage 'llama-server.exe'
+            $comp = Join-Path $stage 'llama-completion.exe'
+            $quant = Join-Path $stage 'llama-quantize.exe'
+            & $cli --version
+            & $srv --version
+            $helpOut = (& $cli --help | Out-String)
+            if ($helpOut -notmatch '-hf') { throw "Scion llama-cli missing -hf HTTPS support!" }
+            $qOut = (& $quant --help 2>&1 | Out-String)
+            if ($qOut -notmatch 'allowed quantization types') { throw "Scion llama-quantize usage failed!" }
+
+            # Verify synthetic custom Scion GGUF types (142, 143, 147) on CPU
+            $tinyGguf = Join-Path $env:RUNNER_TEMP 'scion-ci-tiny.gguf'
+            $genPy = @'
+          import struct, sys
+          def pad(b, a=32):
+              r = len(b) % a
+              return b + (b"\x00" * (a - r if r else 0))
+          def pstr(s):
+              b = s.encode(); return struct.pack("<Q", len(b)) + b
+          kvs = [
+              pstr("general.architecture")+struct.pack("<I",8)+pstr("llama"),
+              pstr("general.name")+struct.pack("<I",8)+pstr("tiny-scion-probe"),
+              pstr("llama.block_count")+struct.pack("<II",4,1),
+              pstr("llama.context_length")+struct.pack("<II",4,128),
+              pstr("llama.embedding_length")+struct.pack("<II",4,128),
+              pstr("llama.feed_forward_length")+struct.pack("<II",4,128),
+              pstr("llama.attention.head_count")+struct.pack("<II",4,2),
+              pstr("llama.attention.head_count_kv")+struct.pack("<II",4,2),
+              pstr("llama.attention.layer_norm_rms_epsilon")+struct.pack("<If",6,1e-5),
+              pstr("tokenizer.ggml.model")+struct.pack("<I",8)+pstr("gpt2"),
+              pstr("tokenizer.ggml.pre")+struct.pack("<I",8)+pstr("gpt-2"),
+              pstr("tokenizer.ggml.tokens")+struct.pack("<IIQ",9,8,64)+b"".join(pstr(x) for x in (["<unk>","<s>","</s>","h","i"]+[f"t{i}" for i in range(59)])),
+              pstr("tokenizer.ggml.scores")+struct.pack("<IIQ",9,6,64)+struct.pack("<64f", *([0.0]*64)),
+              pstr("tokenizer.ggml.merges")+struct.pack("<IIQ",9,8,0),
+              pstr("tokenizer.ggml.token_type")+struct.pack("<IIQ",9,5,64)+struct.pack("<64i", *([3,3,3]+[1]*61)),
+              pstr("tokenizer.ggml.bos_token_id")+struct.pack("<II",4,1),
+              pstr("tokenizer.ggml.eos_token_id")+struct.pack("<II",4,2),
+              pstr("tokenizer.ggml.unknown_token_id")+struct.pack("<II",4,0),
+              pstr("tokenizer.chat_template")+struct.pack("<I",8)+pstr("{% for m in messages %}{{ m.content }}{% endfor %}"),
+          ]
+          f1 = struct.pack("<f", 0.01)
+          tens = [
+              ("token_embd.weight",[128,64],0,f1*(128*64)),
+              ("output_norm.weight",[128],0,struct.pack("<f",1.0)*128),
+              ("output.weight",[128,64],0,f1*(128*64)),
+              ("blk.0.attn_norm.weight",[128],0,struct.pack("<f",1.0)*128),
+              ("blk.0.attn_q.weight",[128,128],0,f1*(128*128)),
+              ("blk.0.attn_k.weight",[128,128],0,f1*(128*128)),
+              ("blk.0.attn_v.weight",[128,128],0,f1*(128*128)),
+              ("blk.0.attn_output.weight",[128,128],0,f1*(128*128)),
+              ("blk.0.ffn_norm.weight",[128],0,struct.pack("<f",1.0)*128),
+              ("blk.0.ffn_gate.weight",[128,128],142,(b"\x00\x3c"+b"\x55"*32)*128),
+              ("blk.0.ffn_up.weight",[128,128],143,(b"\x00\x3c"+b"\x00"*26)*128),
+              ("blk.0.ffn_down.weight",[128,128],147,(b"\x00\x3c"+b"\x88"*64)*128),
+          ]
+          off=0; infos=[]; chunks=[]
+          for n,d,dt,r in tens:
+              infos.append(pstr(n)+struct.pack("<I",len(d))+b"".join(struct.pack("<Q",x) for x in d)+struct.pack("<IQ",dt,off))
+              p=pad(r); chunks.append(p); off+=len(p)
+          hdr=struct.pack("<4sIQQ",b"GGUF",3,len(tens),len(kvs))+b"".join(kvs)+b"".join(infos)
+          open(sys.argv[1],"wb").write(pad(hdr)+b"".join(chunks))
+          '@
+            $pyF = Join-Path $env:RUNNER_TEMP 'make_tiny_scion.py'
+            Set-Content -LiteralPath $pyF -Value $genPy -Encoding utf8
+            python $pyF $tinyGguf
+            $cOut = (& $comp -m $tinyGguf -ngl 0 -c 128 -n 2 -p 'hi' --no-conversation 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $cOut -notmatch 'common_perf_print') {
+              throw "Scion custom GGUF smoke test failed ($LASTEXITCODE): $cOut"
+            }
+          } elseif ("${{ inputs.package_id }}" -eq 'strata') {
+            $strataExe = Join-Path $stage 'strata.exe'
+            $hOut = (& $strataExe --help 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "strata.exe --help failed ($LASTEXITCODE): $hOut" }
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: dist/*
+          retention-days: 7

@@ -1,0 +1,71 @@
+name: Check Upstream llama.cpp Build Infrastructure & CUDA Toolkit
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      evaluate_toolkit:
+        description: "Optional candidate CUDA Toolkit version (e.g. 13.5.0) to compile & validate without changing production config"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: check-upstream-infra
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    name: Compare upstream ggml-org/llama.cpp build files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      toolkit_upgrade_candidate: ${{ steps.check.outputs.toolkit_upgrade_candidate }}
+      upstream_cuda_versions: ${{ steps.check.outputs.upstream_cuda_versions }}
+    steps:
+      - name: Check out bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect upstream Windows CUDA CI and toolchain changes
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B scripts/check_upstream_infra.py \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+  evaluate-candidate-scion:
+    needs: check-upstream
+    if: ${{ inputs.evaluate_toolkit != '' }}
+    uses: ./.github/workflows/reusable-cuda-windows-build.yml
+    permissions:
+      contents: read
+    with:
+      package_id: llama-cpp-scion-cuda
+      upstream_ref: scion-base
+      toolkit_override: ${{ inputs.evaluate_toolkit }}
+      clean_build: true
+      save_cache: false
+      decision_reason: "cuda_toolkit_candidate_eval_${{ inputs.evaluate_toolkit }}"
+
+  evaluate-candidate-strata:
+    needs: check-upstream
+    if: ${{ inputs.evaluate_toolkit != '' }}
+    uses: ./.github/workflows/reusable-cuda-windows-build.yml
+    permissions:
+      contents: read
+    with:
+      package_id: strata
+      upstream_ref: main
+      toolkit_override: ${{ inputs.evaluate_toolkit }}
+      clean_build: true
+      save_cache: false
+      decision_reason: "cuda_toolkit_candidate_eval_${{ inputs.evaluate_toolkit }}"
