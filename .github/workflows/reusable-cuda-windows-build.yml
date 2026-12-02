@@ -229,15 +229,15 @@ jobs:
             $prevPref = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-              cmd /c "$command > `"$logPath`" 2>&1"
-              $code = $LASTEXITCODE
+              $null = cmd /c "($command) > `"$logPath`" 2>&1"
+              $code = [int]$LASTEXITCODE
             } finally {
               $ErrorActionPreference = $prevPref
             }
             if (Test-Path -LiteralPath $logPath) {
               Get-Content -LiteralPath $logPath | ForEach-Object { Write-Host $_ }
             }
-            return $code
+            return [int]$code
           }
           $cfgCmd = "call `"$vcvars`" x64 && cl && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgs -join ' ')"
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
