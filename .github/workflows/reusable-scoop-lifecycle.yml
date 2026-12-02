@@ -86,3 +86,6 @@ jobs:
           } else {
             throw "Unsupported package_id: ${{ inputs.package_id }}"
           }
+          "### Scoop Lifecycle Validation: ``${{ inputs.package_id }}``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "- Mode: $(if ('${{ inputs.artifact_name }}' -ne '') { 'candidate_staging (' + '${{ inputs.version }}' + ')' } else { 'production_manifest' })" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "- Result: **PASSED** (install, upgrade, alias isolation, reset, uninstall, coexistence)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
