@@ -53,10 +53,12 @@ def make_release(
     cudart_url: str | None = None,
     draft: bool = False,
     prerelease: bool = False,
+    cuda_label: str | None = None,
 ) -> dict:
     version = tag.removeprefix("scion-")
-    bin_name = f"llama-scion-{version}-bin-win-cuda-{updater.CUDA_VARIANT}-{updater.ARCH}.zip"
-    cudart_name = f"cudart-llama-bin-win-cuda-{updater.CUDA_VARIANT}-{updater.ARCH}.zip"
+    lbl = cuda_label or updater.CUDA_VARIANT
+    bin_name = f"llama-scion-{version}-bin-win-cuda-{lbl}-{updater.ARCH}.zip"
+    cudart_name = f"cudart-llama-bin-win-cuda-{lbl}-{updater.ARCH}.zip"
     return {
         "tag_name": tag,
         "draft": draft,
@@ -272,6 +274,24 @@ class TestScionUpdater(unittest.TestCase):
             self.assertIn("llama-scion", aliases)
             self.assertIn("llama-scion-rpc-server", aliases)
             self.assertTrue(all(a.startswith("llama-scion") for a in aliases))
+
+    def test_toolchain_rebuild_suffix_ordering_and_legacy_cuda_fallback(self):
+        self.assertTrue(updater.check_version_order("b12397-6c727e0", "b12397-6c727e0-r1"))
+        self.assertTrue(updater.check_version_order("b12397-6c727e0-r1", "b12397-6c727e0-r2"))
+        self.assertTrue(updater.check_version_order("b12397-6c727e0-r2", "b12398-1111111"))
+        with self.assertRaises(ValueError):
+            updater.check_version_order("b12397-6c727e0-r2", "b12397-6c727e0-r1")
+
+        # Historical cuda-13.3 asset names must still resolve cleanly
+        legacy_rel = make_release("scion-b12397-6c727e0", cuda_label="13.3")
+        m = updater.create_manifest(legacy_rel)
+        self.assertIn("cuda-13.3-x64.zip", m["architecture"]["64bit"]["url"][0])
+
+        # Candidate toolchain rebuild (-r1) beats base release in select_latest_scion_release
+        r_base = make_release("scion-b12397-6c727e0", cuda_label="13.3")
+        r_rebuild = make_release("scion-b12397-6c727e0-r1", cuda_label="13")
+        best = updater.select_latest_scion_release([r_base, r_rebuild])
+        self.assertEqual(best["tag_name"], "scion-b12397-6c727e0-r1")
 
 
 if __name__ == "__main__":

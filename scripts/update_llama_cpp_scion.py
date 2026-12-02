@@ -24,12 +24,13 @@ RELEASES_API = f"https://api.github.com/repos/{ARTIFACT_OWNER}/{ARTIFACT_REPO}/r
 RELEASES_LIST_API = f"{RELEASES_API}?per_page=30"
 ASSET_HOST = f"https://github.com/{ARTIFACT_OWNER}/{ARTIFACT_REPO}/releases/download/"
 
-CUDA_VARIANT = "13.3"
+CUDA_VARIANT = "13"
+SUPPORTED_ASSET_CUDA_LABELS = ("13", "13.5", "13.3")
 ARCH = "x64"
 TARGET_MANIFEST_NAME = "llama-cpp-scion-cuda.json"
 
-TAG_PATTERN = re.compile(r"^scion-(b(\d+)-([0-9a-f]{7,}))$", flags=re.ASCII)
-VERSION_PATTERN = re.compile(r"^b(\d+)-([0-9a-f]{7,})$", flags=re.ASCII)
+TAG_PATTERN = re.compile(r"^scion-(b(\d+)-([0-9a-f]{7,})(?:-r(\d+))?)$", flags=re.ASCII)
+VERSION_PATTERN = re.compile(r"^b(\d+)-([0-9a-f]{7,})(?:-r(\d+))?$", flags=re.ASCII)
 SHA_PATTERN = re.compile(r"^sha256:([a-fA-F0-9]{64})$", flags=re.ASCII)
 
 REQUIRED_CORE_EXES = (
@@ -144,39 +145,43 @@ def build_bin_entries(exe_names) -> list[list[str]]:
     return entries
 
 
-def parse_tag(tag: str) -> tuple[str, int, str]:
-    """Parse a Scion artifact release tag like scion-b12397-6c727e0."""
+def parse_tag(tag: str) -> tuple[str, int, str, int]:
+    """Parse a Scion artifact release tag like scion-b12397-6c727e0 or scion-b12397-6c727e0-r1."""
     if not isinstance(tag, str):
         raise ValueError(f"Invalid release tag type: {type(tag).__name__}")
     match = TAG_PATTERN.fullmatch(tag)
     if not match:
         raise ValueError(
-            f"Release tag '{tag}' does not match expected Scion format 'scion-b<build>-<sha>'"
+            f"Release tag '{tag}' does not match expected Scion format 'scion-b<build>-<sha>[-r<N>]'"
         )
-    return match.group(1), int(match.group(2)), match.group(3)
+    return match.group(1), int(match.group(2)), match.group(3), int(match.group(4) or 0)
 
 
-def parse_version(version: str) -> tuple[int, str]:
-    """Parse a manifest version string like b12397-6c727e0."""
+def parse_version(version: str) -> tuple[int, str, int]:
+    """Parse a manifest version string like b12397-6c727e0 or b12397-6c727e0-r1."""
     if not isinstance(version, str):
         raise ValueError(f"Invalid version type: {type(version).__name__}")
     match = VERSION_PATTERN.fullmatch(version)
     if not match:
         raise ValueError(
-            f"Version '{version}' does not match expected format 'b<build>-<sha>'"
+            f"Version '{version}' does not match expected format 'b<build>-<sha>[-r<N>]'"
         )
-    return int(match.group(1)), match.group(2)
+    return int(match.group(1)), match.group(2), int(match.group(3) or 0)
 
 
 def check_version_order(current_version: str, new_version: str) -> bool:
-    """Reject build-number downgrades and return True if new_version differs/advances."""
-    cur_build, cur_sha = parse_version(current_version)
-    new_build, new_sha = parse_version(new_version)
+    """Reject build-number or toolchain-rebuild downgrades and return True if new_version advances/differs."""
+    cur_build, cur_sha, cur_rebuild = parse_version(current_version)
+    new_build, new_sha, new_rebuild = parse_version(new_version)
     if new_build < cur_build:
         raise ValueError(
             f"Release version {new_version} is a downgrade from current version {current_version}"
         )
-    return (new_build, new_sha) != (cur_build, cur_sha)
+    if new_build == cur_build and new_sha == cur_sha and new_rebuild < cur_rebuild:
+        raise ValueError(
+            f"Release version {new_version} is a rebuild downgrade from current version {current_version}"
+        )
+    return (new_build, new_sha, new_rebuild) != (cur_build, cur_sha, cur_rebuild)
 
 
 def default_json_fetcher(url: str, timeout: int = 30):
@@ -207,7 +212,7 @@ def default_stream_downloader(url: str, dest_file, timeout: int = 120) -> str:
 
 def select_latest_scion_release(releases: list[dict]) -> dict:
     """Pick the highest-build stable Scion CUDA release from the bucket's releases list."""
-    best: tuple[int, str, dict] | None = None
+    best: tuple[int, int, str, dict] | None = None
     for release in releases:
         if not isinstance(release, dict):
             continue
@@ -215,17 +220,29 @@ def select_latest_scion_release(releases: list[dict]) -> dict:
             continue
         tag = release.get("tag_name", "")
         try:
-            _version, build_num, commit_sha = parse_tag(tag)
+            _version, build_num, commit_sha, rebuild_num = parse_tag(tag)
         except ValueError:
             continue
-        candidate = (build_num, commit_sha, release)
-        if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
+        candidate = (build_num, rebuild_num, commit_sha, release)
+        if best is None or candidate[:3] > best[:3]:
             best = candidate
     if best is None:
         raise ValueError(
             f"No stable Scion CUDA {CUDA_VARIANT} release found in {ARTIFACT_OWNER}/{ARTIFACT_REPO}"
         )
-    return best[2]
+    return best[3]
+
+
+def _resolve_paired_asset_names(assets: dict[str, dict], version: str) -> tuple[str, str]:
+    """Select generic CUDA 13 archive names first, falling back to legacy CUDA 13.x names."""
+    for cuda_label in SUPPORTED_ASSET_CUDA_LABELS:
+        bin_name = f"llama-scion-{version}-bin-win-cuda-{cuda_label}-{ARCH}.zip"
+        cudart_name = f"cudart-llama-bin-win-cuda-{cuda_label}-{ARCH}.zip"
+        if bin_name in assets and cudart_name in assets:
+            return bin_name, cudart_name
+    raise ValueError(
+        f"Missing paired binary/cudart assets for version {version} (expected cuda-{CUDA_VARIANT}-{ARCH}.zip)"
+    )
 
 
 def create_manifest(release: dict, bin_entries: list[list[str]] | None = None) -> dict:
@@ -234,18 +251,13 @@ def create_manifest(release: dict, bin_entries: list[list[str]] | None = None) -
         raise ValueError("Selected Scion release is not a stable release")
 
     tag = release.get("tag_name", "")
-    version, _build_num, _commit_sha = parse_tag(tag)
+    version, _build_num, _commit_sha, _rebuild_num = parse_tag(tag)
 
-    expected_files = (
-        f"llama-scion-{version}-bin-win-cuda-{CUDA_VARIANT}-{ARCH}.zip",
-        f"cudart-llama-bin-win-cuda-{CUDA_VARIANT}-{ARCH}.zip",
-    )
     assets = {asset.get("name"): asset for asset in release.get("assets", [])}
+    expected_files = _resolve_paired_asset_names(assets, version)
     urls: list[str] = []
     hashes: list[str] = []
     for filename in expected_files:
-        if filename not in assets:
-            raise ValueError(f"Missing release asset: {filename}")
         asset = assets[filename]
         url = asset.get("browser_download_url", "")
         expected_url = ASSET_HOST + tag + "/" + filename
@@ -278,13 +290,13 @@ def create_manifest(release: dict, bin_entries: list[list[str]] | None = None) -
         "checkver": {
             "url": RELEASES_LIST_API,
             "jsonpath": (
-                "$..assets[?(@.name =~ /^llama-scion-b\\d+-[0-9a-f]+-bin-win-cuda-"
+                "$..assets[?(@.name =~ /^llama-scion-b\\d+-[0-9a-f]+(?:-r\\d+)?-bin-win-cuda-"
                 + re.escape(CUDA_VARIANT)
                 + "-"
                 + ARCH
                 + "\\.zip$/)].browser_download_url"
             ),
-            "regex": "download/scion-(?<version>b\\d+-[0-9a-f]+)/",
+            "regex": "download/scion-(?<version>b\\d+-[0-9a-f]+(?:-r\\d+)?)/",
         },
         "autoupdate": {
             "architecture": {
@@ -309,9 +321,9 @@ def create_manifest(release: dict, bin_entries: list[list[str]] | None = None) -
             }
         },
         "notes": [
-            f"Requires an NVIDIA GPU and driver supporting CUDA {CUDA_VARIANT} (native sm_120a Blackwell + PTX forward-compat); CUDA runtime DLLs are bundled privately.",
+            f"Requires an NVIDIA GPU and driver supporting CUDA {CUDA_VARIANT} (R580+ minor-version compatible; native sm_120a Blackwell + PTX forward-compat); CUDA runtime DLLs are bundled privately.",
             "All executables are exposed exclusively as llama-scion* aliases so standard llama.cpp and PrismML remain unaffected.",
-            "Built cleanly from pinned sky-is-green/scion-llama.cpp commits via .github/workflows/build-llama-cpp-scion.yml with BoringSSL enabled (-hf supported).",
+            "Built cleanly from pinned sky-is-green/scion-llama.cpp commits via centralized CUDA 13 CI infrastructure with BoringSSL enabled (-hf supported).",
             "Check GPU devices with: llama-scion-cli --list-devices",
         ],
     }
@@ -355,9 +367,10 @@ def verify_archives(manifest: dict, downloader=None) -> list[list[str]]:
                         raise ValueError(
                             f"BUILD-INFO.json version mismatch: {info.get('version')} != {expected_version}"
                         )
-                    if info.get("cuda_version") != CUDA_VARIANT:
+                    cuda_val = str(info.get("cuda_major") or info.get("cuda_version") or "")
+                    if cuda_val not in SUPPORTED_ASSET_CUDA_LABELS:
                         raise ValueError(
-                            f"BUILD-INFO.json cuda_version mismatch: {info.get('cuda_version')} != {CUDA_VARIANT}"
+                            f"BUILD-INFO.json cuda_version mismatch: {cuda_val} not in {SUPPORTED_ASSET_CUDA_LABELS}"
                         )
                 archive_entries.append(entries)
         print(f"Verified SHA256 and layout: {url.rsplit('/', 1)[-1]}")
