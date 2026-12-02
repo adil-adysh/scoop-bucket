@@ -95,7 +95,7 @@ def main() -> None:
             fh.write(f"upstream_head={res['upstream_head']}\n")
             fh.write(f"changed_count={len(res['changed_watched_files'])}\n")
             fh.write(f"toolkit_upgrade_candidate={str(res['toolkit_upgrade_candidate']).lower()}\n")
-            fh.write(f"upstream_cuda_versions={','.join(res['upstream_cuda_versions'])}\n")
+            fh.write(f"upstream_cuda_versions={','.join(res['upstream_cuda_13_versions'])}\n")
 
     if args.summary_file:
         lines = [
