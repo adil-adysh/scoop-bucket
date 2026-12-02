@@ -1,0 +1,55 @@
+name: Update Strata Scoop Manifest
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-strata.yml'
+      - 'scripts/update_strata.py'
+  schedule:
+    - cron: '55 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-strata
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run offline updater tests
+        run: python3 -B scripts/test_update_strata.py
+      - name: Verify release archive and update manifest
+        run: python3 -B scripts/update_strata.py
+      - name: Validate JSON and manifest contract
+        run: |
+          python3 -m json.tool bucket/strata.json > /dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path("bucket/strata.json").read_text(encoding="utf-8"))
+          a = m["architecture"]["64bit"]
+          assert len(a["hash"]) == 64
+          assert f"/download/v{m['version']}/strata-control-" in a["url"]
+          assert m["bin"] == [["bin\\strata-scoop.cmd", "strata"]]
+          PY
+      - name: Commit and push changed manifest
+        run: |
+          git add bucket/strata.json
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update Strata Scoop manifest"
+            git push
+          fi
