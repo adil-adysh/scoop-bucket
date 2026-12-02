@@ -282,10 +282,14 @@ try {
         return Invoke-Captured -FilePath $scoopCmd -Arguments $ScoopArgs -AllowFailure:$AllowFailure
     }
 
-    # Ensure Scoop has git/7zip and buckets
+    # Ensure Scoop has buckets (install.ps1 pre-adds 'main')
     Invoke-Scoop @('config', 'use_external_7zip', 'false') | Out-Null
-    Invoke-Scoop @('bucket', 'add', 'main') | Out-Null
-    Invoke-Scoop @('bucket', 'add', 'versions') | Out-Null
+    if (-not (Test-Path -LiteralPath (Join-Path $scoopRoot 'buckets\main'))) {
+        Invoke-Scoop @('bucket', 'add', 'main') | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $scoopRoot 'buckets\versions'))) {
+        Invoke-Scoop @('bucket', 'add', 'versions') | Out-Null
+    }
     Invoke-Scoop @('bucket', 'add', 'adil-adysh', $tempBucket) | Out-Null
 
     Write-Host '=== Scenario A: Coexistence with standard llama.cpp-cu13 + jq, install older release, upgrade, synthetic GGUF, server, reset, uninstall ==='
