@@ -18,7 +18,14 @@ function Invoke-Captured {
     $outFile = [System.IO.Path]::GetTempFileName()
     $errFile = [System.IO.Path]::GetTempFileName()
     try {
-        $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
+        $quotedArgs = @(
+            $Arguments | ForEach-Object {
+                if ($_ -eq '') { '""' }
+                elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+                else { $_ }
+            }
+        )
+        $proc = Start-Process -FilePath $FilePath -ArgumentList $quotedArgs -NoNewWindow -Wait -PassThru `
             -RedirectStandardOutput $outFile -RedirectStandardError $errFile
         $stdout = if (Test-Path $outFile) { Get-Content -LiteralPath $outFile -Raw } else { '' }
         $stderr = if (Test-Path $errFile) { Get-Content -LiteralPath $errFile -Raw } else { '' }
@@ -269,14 +276,17 @@ try {
     function Invoke-Scoop {
         param([string[]]$ScoopArgs, [switch]$AllowFailure)
         Write-Host "> scoop $($ScoopArgs -join ' ')"
-        return Invoke-Captured -FilePath 'pwsh' -Arguments (@('-NoProfile', '-Command', "& '$scoopCmd' $($ScoopArgs -join ' ')") ) -AllowFailure:$AllowFailure
+        if ($scoopCmd.EndsWith('.ps1')) {
+            return Invoke-Captured -FilePath 'pwsh' -Arguments (@('-NoProfile', '-File', $scoopCmd) + $ScoopArgs) -AllowFailure:$AllowFailure
+        }
+        return Invoke-Captured -FilePath $scoopCmd -Arguments $ScoopArgs -AllowFailure:$AllowFailure
     }
 
     # Ensure Scoop has git/7zip and buckets
     Invoke-Scoop @('config', 'use_external_7zip', 'false') | Out-Null
     Invoke-Scoop @('bucket', 'add', 'main') | Out-Null
     Invoke-Scoop @('bucket', 'add', 'versions') | Out-Null
-    Invoke-Scoop @('bucket', 'add', 'adil-adysh', "`"$tempBucket`"") | Out-Null
+    Invoke-Scoop @('bucket', 'add', 'adil-adysh', $tempBucket) | Out-Null
 
     Write-Host '=== Scenario A: Coexistence with standard llama.cpp-cu13 + jq, install older release, upgrade, synthetic GGUF, server, reset, uninstall ==='
     Invoke-Scoop @('install', 'main/jq', 'versions/llama.cpp-cu13') | Out-Null
