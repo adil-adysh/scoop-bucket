@@ -149,3 +149,22 @@ When `config_hash` changes (e.g., CUDA Toolkit upgrade or CMake flag change), a 
 1. Add an entry under `<package_id>` in [`config/packages.json`](../config/packages.json) specifying `upstream_repo`, `upstream_branch`, `source_subdir`, `tag_prefix`, `publish_mode`, `cmake_options`, `required_core_exes`, `required_bin_dlls`, and `ccache`.
 2. Add a thin caller workflow `.github/workflows/build-<fork>.yml` calling `reusable-cuda-windows-build.yml` (plus optionally `reusable-scoop-lifecycle.yml` and `reusable-release-promote.yml`).
 3. Add a category cap in `config/cuda-toolchain.json` -> `cache.budgets_gb` and mapping in `scripts/enforce_cache_budget.py` if adding another large `ccache` consumer.
+
+---
+
+## 7. Measured Caching Benchmarks & Hardware Validation
+
+Measured on `windows-2022` GitHub Actions runners (`MSVC 19.44.35230`, `Ninja Multi-Config`, CUDA Toolkit `13.5.0`, `ccache 4.13.6`):
+
+| Package | Build Mode / Run | Total Build Job | Configure + Compile | `ccache` Hits / Calls | C/C++ Hits | CUDA (`nvcc`) Hits | `ccache` Size |
+|---|---|---|---|---|---|---|---|
+| `llama-cpp-scion-cuda` | Baseline (partial 84 MB cache) (`46935635783`) | `1h 22m 36s` | `1h 19m 59s` | `129 / 666` (`19.4%`) | — | — | `217.5 MiB` |
+| `llama-cpp-scion-cuda` | Warm cache (`46953847562`) | **`3m 23s`** (`24.4x` faster) | **`51s`** (`94x` faster) | **`666 / 666` (`100.0%`)** | `516 / 516` (`C=8, CXX=508`) | `150 / 150` | `217.5 MiB` (`9.3%` of `2.5 GB`) |
+| `strata` (`engine/`) | Partial cold (`46935639209`, 0 CUDA cached) | `38m 03s` | `35m 21s` | `85 / 174` (`48.9%`) | `85 / 86` | `0 / 88` | `269.6 MiB` |
+| `strata` (`engine/`) | Warm cache (`46954979948`) | **`2m 54s`** (`13.1x` faster) | **`~45s`** | **`174 / 174` (`100.0%`)** | `86 / 86` | `88 / 88` | `269.6 MiB` (`11.5%` of `2.5 GB`) |
+
+- **Shared Dependency Reuse**: `cuda-toolkit-win-x64-13.5.0-3a11a8adf5439b8a-v1` (`801.0 MiB` compressed) and `deps-boringssl-0.20261105.0-2df2b287f340-v1` (`49.6 MiB` compressed) restore in `19–31s` and `3–4s`, respectively.
+- **Total Managed Cache Footprint**: `1,402,656,189 bytes` (`1.31 GiB` across 6 active caches vs `8.0 GiB` target / `10.0 GiB` free limit).
+- **Local Hardware Verification (`NVIDIA GeForce RTX 5060 Laptop GPU`, driver `610.62`, CUDA UMD `13.3`)**:
+  - `scion-b12397-6c727e0-r1` (`llama-cli.exe --list-devices` + `llama-completion.exe -ngl 99 -fa on`): initialized `CUDA0` (`ARCHS = 750,800,860,890,900,1030,1200,1210`, `BLACKWELL_NATIVE_FP4 = 1`), executed custom Scion GGUF (`142/143/147`) and `LFM2.5-24B-A2B-UD-Q4_K_XL.gguf` (`-ngl 99 -ncmoe 25 -fa on`) on GPU.
+  - `strata-engine-b9381-03bb4f4` (`strata.exe`): loaded `Qwen3.6-35B-A3B` (`753` tensors, `2.09 GiB` + `2.72 GiB` hybrid experts on GPU) and generated tokens at `35.1 tok/s`.
