@@ -394,6 +394,7 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
                         "build b.c.obj: C_COMPILER__strata_Release ../b.c",
                         "build c.cu.obj: CUDA_COMPILER__strata_Release ../c.cu",
                         "build d.cu.obj: CUDA_COMPILER__strata_Release ../d.cu",
+                        "build unbuilt_other.cpp.obj: CXX_COMPILER__other_Release ../other.cpp",
                     ]
                 ),
                 encoding="utf-8",

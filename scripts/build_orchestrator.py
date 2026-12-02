@@ -300,6 +300,14 @@ def analyze_ninja_ccache_split(
                     elif out_obj.endswith((".c.obj", ".cpp.obj", ".cc.obj", ".cxx.obj", ".c.o", ".cpp.o")):
                         c_cxx_objs.add(out_obj)
 
+    if durations_ms and not use_log_fallback:
+        built_objs = set(durations_ms.keys())
+        c_cxx_matched = c_cxx_objs.intersection(built_objs)
+        cuda_matched = cuda_objs.intersection(built_objs)
+        if c_cxx_matched or cuda_matched:
+            c_cxx_objs = c_cxx_matched
+            cuda_objs = cuda_matched
+
     n_ccxx = len(c_cxx_objs)
     n_cuda = len(cuda_objs) if cuda_ccache_used else 0
 
