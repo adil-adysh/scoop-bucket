@@ -223,50 +223,46 @@ jobs:
           }
 
           $targetsArg = if ($env:BUILD_TARGETS.Trim()) { "--target $($env:BUILD_TARGETS)" } else { '' }
-          $cfgLog = Join-Path $env:RUNNER_TEMP 'cmake-configure.log'
-          $bldLog = Join-Path $env:RUNNER_TEMP 'cmake-build.log'
-          function Invoke-CmdLogged([string]$command, [string]$logPath) {
+          $ninjaJobs = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS - 1)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+          function Invoke-CmdStream([string]$command) {
             $prevPref = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-              $null = cmd /c "($command) > `"$logPath`" 2>&1"
-              $code = [int]$LASTEXITCODE
+              & cmd /c $command
+              return [int]$LASTEXITCODE
             } finally {
               $ErrorActionPreference = $prevPref
             }
-            if (Test-Path -LiteralPath $logPath) {
-              Get-Content -LiteralPath $logPath | ForEach-Object { Write-Host $_ }
-            }
-            return [int]$code
           }
-          $cfgCmd = "call `"$vcvars`" x64 && cl && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgs -join ' ')"
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $cfgCode = Invoke-CmdLogged $cfgCmd $cfgLog
+
+          $clBanner = (& cmd /c "call `"$vcvars`" x64 >nul && cl 2>&1" | Select-String 'Version [0-9]+\.[0-9]+[^\r\n]*' | Select-Object -First 1)
+          $clLine = if ($clBanner) { $clBanner.Matches[0].Value.Trim() } else { 'MSVC 19.44 (VS 2022 x64)' }
+
+          $cfgCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgs -join ' ')"
+          $cfgCode = Invoke-CmdStream $cfgCmd
           if ($cfgCode -ne 0 -and $cudaCcacheUsed) {
             Write-Host "::warning::Configure with CUDA ccache launcher failed; falling back to C/C++ ccache only."
             $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
             $cudaCcacheUsed = $false
             Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
-            $cfgCode = Invoke-CmdLogged "call `"$vcvars`" x64 && cl && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ')" $cfgLog
+            $cfgCode = Invoke-CmdStream "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ')"
             if ($cfgCode -ne 0) { throw "CMake configure failed even after CUDA ccache fallback ($cfgCode)" }
             $extraArgs = $extraArgsNoCudaCache
           } elseif ($cfgCode -ne 0) {
             throw "CMake configure failed ($cfgCode)"
           }
 
-          $cfgLines = if (Test-Path -LiteralPath $cfgLog) { Get-Content -LiteralPath $cfgLog } else { @() }
-          $clMatch = $cfgLines | Select-String 'Version [0-9]+\.[0-9]+[^\r\n]*' | Select-Object -First 1
-          $clLine = if ($clMatch) { $clMatch.Matches[0].Value.Trim() } else { 'MSVC 19.44 (VS 2022 x64)' }
-
-          $buildCmd = "call `"$vcvars`" x64 && cmake --build `"$bldDir`" --config Release --parallel $env:NUMBER_OF_PROCESSORS $targetsArg"
-          $bldCode = Invoke-CmdLogged $buildCmd $bldLog
+          $buildCmd = "call `"$vcvars`" x64 && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
+          $bldCode = Invoke-CmdStream $buildCmd
           if ($bldCode -ne 0 -and $cudaCcacheUsed) {
             Write-Host "::warning::Build with CUDA ccache launcher failed; retrying cleanly without CMAKE_CUDA_COMPILER_LAUNCHER."
             $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
             $cudaCcacheUsed = $false
             Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
-            $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $env:NUMBER_OF_PROCESSORS $targetsArg"
-            $bldCode = Invoke-CmdLogged $retryCmd $bldLog
+            $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
+            $bldCode = Invoke-CmdStream $retryCmd
             if ($bldCode -ne 0) { throw "Build failed ($bldCode)" }
           } elseif ($bldCode -ne 0) {
             throw "Build failed ($bldCode)"
