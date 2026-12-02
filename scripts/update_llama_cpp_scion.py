@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate and update the Scoop manifest for Scion llama.cpp (Windows x64 CUDA 13.3)."""
+"""Generate and update the Scoop manifest for Scion llama.cpp (Windows x64 CUDA 13)."""
 
 from __future__ import annotations
 

@@ -274,7 +274,8 @@ try {
     if ($CandidateArtifactDir) {
         # Upgrade from current production manifest -> newly built candidate manifest
         Copy-Item -LiteralPath $ManifestPath -Destination $prevManifestPath -Force
-        $initialVersionPattern = '12389|12397|2089cd1|6c727e0'
+        $prevShortSha = ($manifestData.version.Split('-'))[1]
+        $initialVersionPattern = [regex]::Escape($prevShortSha)
     }
     else {
         Invoke-Captured -FilePath 'python' -Arguments @(
@@ -419,6 +420,9 @@ try {
     $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
     if ($buildInfo.version -ne $TargetVersion) {
         throw "BUILD-INFO.json version mismatch: $($buildInfo.version) != $TargetVersion"
+    }
+    if ($CandidateArtifactDir -and [string]$buildInfo.cuda_major -ne '13') {
+        throw "Candidate BUILD-INFO.json expected cuda_major=13, got: $($buildInfo.cuda_major)"
     }
 
     # Synthetic GGUF test with custom Scion types 142 (Q2_0_G128), 143 (TQ1_0_G128), 147 (Q4_0_G128)

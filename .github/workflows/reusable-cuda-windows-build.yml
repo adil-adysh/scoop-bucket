@@ -145,6 +145,13 @@ jobs:
           restore_cache: ${{ !inputs.clean_build }}
           save_cache: ${{ inputs.save_cache }}
 
+      - name: Record CUDA setup timing and start BoringSSL timer
+        id: timers
+        shell: pwsh
+        run: |
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "bssl_start=$now" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Restore shared BoringSSL dependency cache
         id: cache_bssl
         if: ${{ steps.plan.outputs.use_bssl == 'true' && !inputs.clean_build }}
@@ -173,6 +180,13 @@ jobs:
         with:
           path: deps-src/boringssl
           key: ${{ steps.plan.outputs.bssl_key }}
+
+      - name: Record BoringSSL setup duration
+        id: bssl_timer
+        shell: pwsh
+        run: |
+          $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]"${{ steps.timers.outputs.bssl_start }}"
+          "bssl_setup_s=$elapsed" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Setup ccache (upstream ggml-org/ccache-action)
         id: ccache
@@ -262,6 +276,7 @@ jobs:
             $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
             $cudaCcacheUsed = $false
             Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') { ccache -z | Out-Null }
             $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
             $bldCode = Invoke-CmdStream $retryCmd
             if ($bldCode -ne 0) { throw "Build failed ($bldCode)" }
@@ -271,27 +286,46 @@ jobs:
           $sw.Stop()
 
           $hits = 0; $misses = 0; $csize = '0'
+          $langStats = @{ c_cxx_hits = 0; c_cxx_misses = 0; c_cxx_uncacheable = 0; cuda_hits = 0; cuda_misses = 0; cuda_uncacheable = 0 }
           if ($ccacheAvailable) {
             $statsText = (ccache --print-stats 2>$null | Out-String)
-            if (-not $statsText) { $statsText = (ccache -s 2>$null | Out-String) }
+            $humanStats = (ccache -s 2>$null | Out-String)
             $directHits = if ($statsText -match 'direct_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
             $preHits = if ($statsText -match 'preprocessed_cache_hit\s+(\d+)') { [int]$Matches[1] } else { 0 }
             $hits = $directHits + $preHits
-            if ($hits -eq 0 -and $statsText -match 'Hits:\s+(\d+)') { $hits = [int]$Matches[1] }
+            if ($hits -eq 0 -and $humanStats -match 'Hits:\s+(\d+)') { $hits = [int]$Matches[1] }
             if ($statsText -match 'cache_miss\s+(\d+)') { $misses = [int]$Matches[1] }
-            elseif ($statsText -match 'Misses:\s+(\d+)') { $misses = [int]$Matches[1] }
-            if ($statsText -match 'Cache size[^:]*:\s*([^\r\n]+)') { $csize = $Matches[1].Trim() }
-            ccache -s
+            elseif ($humanStats -match 'Misses:\s+(\d+)') { $misses = [int]$Matches[1] }
+            if ($humanStats -match 'Cache size[^:]*:\s*([^\r\n]+)') {
+              $csize = $Matches[1].Trim()
+            } elseif ($statsText -match 'cache_size_kibibyte\s+(\d+)') {
+              $csize = "$([math]::Round([double]$Matches[1] / 1024.0, 1)) MiB"
+            }
+            $parsed = (python -B bucket-repo/scripts/build_orchestrator.py analyze-ninja-ccache --build-dir $bldDir --hits $hits --misses $misses --cuda-ccache $cudaCcacheUsed.ToString().ToLower() | Out-String | ConvertFrom-Json)
+            $langStats.c_cxx_hits = [int]$parsed.c_cxx_hits
+            $langStats.c_cxx_misses = [int]$parsed.c_cxx_misses
+            $langStats.c_cxx_uncacheable = [int]$parsed.c_cxx_uncacheable
+            $langStats.cuda_hits = [int]$parsed.cuda_hits
+            $langStats.cuda_misses = [int]$parsed.cuda_misses
+            $langStats.cuda_uncacheable = [int]$parsed.cuda_uncacheable
+            Write-Output $humanStats
           }
 
           $statsObj = [ordered]@{
-            cache_hit          = ("${{ steps.ccache.outputs.cache-hit }}" -eq 'true')
+            cache_hit          = (("${{ steps.ccache.outputs.cache-hit }}" -eq 'true') -or ($hits -gt 0))
             cuda_ccache        = $cudaCcacheUsed
             hits               = $hits
             misses             = $misses
+            c_cxx_hits         = $langStats.c_cxx_hits
+            c_cxx_misses       = $langStats.c_cxx_misses
+            c_cxx_uncacheable  = $langStats.c_cxx_uncacheable
+            cuda_hits          = $langStats.cuda_hits
+            cuda_misses        = $langStats.cuda_misses
+            cuda_uncacheable   = $langStats.cuda_uncacheable
             cache_size         = $csize
             cuda_cache_hit     = ("${{ steps.setup_cuda.outputs.cache_hit }}" -eq 'true')
             bssl_cache_hit     = ("${{ steps.cache_bssl.outputs.cache-hit }}" -eq 'true')
+            bssl_setup_s       = "${{ steps.bssl_timer.outputs.bssl_setup_s }}"
           } | ConvertTo-Json -Compress
 
           "compiler_version=$clLine" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append

@@ -24,7 +24,7 @@ The bucket adopts proven patterns from mainline [`ggml-org/llama.cpp`](https://g
 Infrastructure in `.github/actions/` and `.github/workflows/` is adapted from **`ggml-org/llama.cpp`** (MIT License) at commit:
 
 ```text
-0df40737cdbfc607aab2f21a5b75eec6d36be656 (2026-12-02T12:04:31Z)
+ee4671584cbb7da8a281e7ee846c61083fb63f58 (2026-12-02T17:46:17Z)
 ```
 
 Recorded and monitored automatically by [`config/cuda-toolchain.json`](../config/cuda-toolchain.json) (`upstream_reference`) and [`.github/workflows/check-upstream-infra.yml`](../.github/workflows/check-upstream-infra.yml).
@@ -38,7 +38,7 @@ Recorded and monitored automatically by [`config/cuda-toolchain.json`](../config
 | CUDA Toolkit provisioning | `.github/actions/windows-setup-cuda` (`13.5.37` redistrib JSON) | **Adapted**: keeps exact `13.5.0` manifest URL + 11 components, enforces SHA-256 verification and Zip-Slip checks in Python (`cuda_toolkit_provision.py`), and caches `${CUDA_ROOT}` across Scion and Strata. |
 | Compiler caching | `ggml-org/ccache-action@v1.2.24` (`variant: ccache`, `max-size: 1G`) | **Adapted**: retains `ggml-org/ccache-action@v1.2.24` (Commit `f09c25b45002a07be2955cbe52e8cee55643f89d`), raises `max-size` to `2.5G` per package to accommodate multi-arch CUDA fatbins, adds `CMAKE_CUDA_COMPILER_LAUNCHER=ccache` with automatic fallback if `nvcc`+`ccache` fails, and pairs with upstream `.github/actions/ccache-clear`. |
 | CUDA architectures | `75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;120a-real;121a-real` | **Adopted directly** in `config/cuda-toolchain.json` for Scion (preserves native Blackwell `120a-real` SASS). Strata overrides to upstream Strata targets (`75-real;86-real;89-real;120-real;120-virtual`). |
-| CUDA runtime DLLs | `cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll` | **Adopted directly**, packaged into generic `cudart-llama-bin-win-cuda-13-x64.zip` with `BUILD-INFO.json` and `SHA256SUMS.txt`. |
+| CUDA runtime DLLs & archive naming | `cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll` packaged as `llama-<tag>-bin-win-cuda-13.5-x64.zip` + `cudart-llama-bin-win-cuda-13.5-x64.zip` | **Adapted (generic CUDA 13 naming)**: bundles the exact same 3 CUDA 13.5.0 DLLs, but names archives `llama-scion-<version>-bin-win-cuda-13-x64.zip` and `cudart-llama-bin-win-cuda-13-x64.zip` so Scoop distributes one stable CUDA 13 package across minor toolkit updates. |
 | Release attestation | `actions/attest@v4` | **Adopted directly** (`reusable-release-promote.yml`). |
 | HTTPS support | Upstream uses OpenSSL or `-DLLAMA_OPENSSL=OFF` | **Intentional deviation for Scion**: bundles statically linked BoringSSL (`0.20261105.0`, `-DLLAMA_BUILD_BORINGSSL=ON`) so `llama-scion* -hf` works without external `libssl-3-x64.dll` / `libcrypto-3-x64.dll` runtime dependencies. |
 | Release gate & Scoop promotion | Upstream publishes directly to draft/release | **Intentional extension**: validates built archives with Scoop lifecycle (`install` -> `upgrade` -> `reset` -> `uninstall`) and checks `BUILD-INFO.json` before release publish and `bucket/llama-cpp-scion-cuda.json` promotion. |
@@ -78,8 +78,14 @@ It is critical to separate these four versions:
 
 1. **Build CUDA Toolkit (`13.5.0`)**: Pinned in `config/cuda-toolchain.json` (`cuda_nvcc`, `cuda_crt`, `cuda_nvrtc`, `cccl`, etc. at `13.5.37`). Matches mainline `ggml-org/llama.cpp`.
 2. **Bundled CUDA Runtime (`13.x`)**: `cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll` from the exact `13.5.0` toolkit redistributable are packaged privately inside `cudart-llama-bin-win-cuda-13-x64.zip` alongside the application executables. End users **never** need to install the CUDA Toolkit.
-3. **Installed Driver Maximum CUDA Version**: Reported by `nvidia-smi` (`CUDA Version: 13.x`). Because both toolkit and user drivers share CUDA major version `13`, NVIDIA's **CUDA 13.x Minor Version Compatibility** applies.
-4. **Minimum Supported NVIDIA Driver**: Windows drivers from **R580 (`>= 580.65`)** onward implement CUDA 13 UMD compatibility (`cuGetExportTable` ABI within major version 13). Drivers older than R580 cannot run CUDA 13 binaries.
+3. **Installed Driver Maximum CUDA Version**: Reported by `nvidia-smi` (`CUDA Version: 13.x` / `CUDA UMD Version`). Because both toolkit (`13.5.0`, corresponding to NVIDIA R620 driver branch) and user drivers share CUDA major version `13`, NVIDIA's **CUDA 13.x Minor Version Compatibility** applies.
+4. **Minimum Supported NVIDIA Driver**: Windows drivers from **R580 (`>= 580.65`)** onward implement CUDA 13 minor-version compatibility (`cuGetExportTable` ABI within major version 13). Starting with CUDA 13.0/13.1 on Windows, the display driver is no longer bundled in the toolkit and must be installed separately; drivers older than R580 cannot run CUDA 13 binaries.
+
+| CUDA Toolkit | Corresponding Driver Branch | Minimum Driver (Minor-Version Compat) | Notes |
+|---|---|---|---|
+| `13.0` | R580 (`580.xx`) | `>= 580.65` | Baseline CUDA 13 family |
+| `13.1` – `13.4` | R590 / R595 / R610 / R615 | `>= 580.65` | Minor-version compatible across 13.x |
+| `13.5` (pinned) | R620 (`620.xx`) | `>= 580.65` (for native SASS) | Features or PTX JIT specific to 13.5 require R620+ |
 
 ### Native SASS vs. PTX Compatibility Limitations
 
@@ -143,3 +149,22 @@ When `config_hash` changes (e.g., CUDA Toolkit upgrade or CMake flag change), a 
 1. Add an entry under `<package_id>` in [`config/packages.json`](../config/packages.json) specifying `upstream_repo`, `upstream_branch`, `source_subdir`, `tag_prefix`, `publish_mode`, `cmake_options`, `required_core_exes`, `required_bin_dlls`, and `ccache`.
 2. Add a thin caller workflow `.github/workflows/build-<fork>.yml` calling `reusable-cuda-windows-build.yml` (plus optionally `reusable-scoop-lifecycle.yml` and `reusable-release-promote.yml`).
 3. Add a category cap in `config/cuda-toolchain.json` -> `cache.budgets_gb` and mapping in `scripts/enforce_cache_budget.py` if adding another large `ccache` consumer.
+
+---
+
+## 7. Measured Caching Benchmarks & Hardware Validation
+
+Measured on `windows-2022` GitHub Actions runners (`MSVC 19.44.35230`, `Ninja Multi-Config`, CUDA Toolkit `13.5.0`, `ccache 4.13.6`):
+
+| Package | Build Mode / Run | Total Build Job | Configure + Compile | `ccache` Hits / Calls | C/C++ Hits | CUDA (`nvcc`) Hits | `ccache` Size |
+|---|---|---|---|---|---|---|---|
+| `llama-cpp-scion-cuda` | Baseline (partial 84 MB cache) (`46935635783`) | `1h 22m 36s` | `1h 19m 59s` | `129 / 666` (`19.4%`) | — | — | `217.5 MiB` |
+| `llama-cpp-scion-cuda` | Warm cache (`46953847562`) | **`3m 23s`** (`24.4x` faster) | **`51s`** (`94x` faster) | **`666 / 666` (`100.0%`)** | `516 / 516` (`C=8, CXX=508`) | `150 / 150` | `217.5 MiB` (`9.3%` of `2.5 GB`) |
+| `strata` (`engine/`) | Partial cold (`46935639209`, 0 CUDA cached) | `38m 03s` | `35m 21s` | `85 / 174` (`48.9%`) | `85 / 86` | `0 / 88` | `269.6 MiB` |
+| `strata` (`engine/`) | Warm cache (`46954979948`) | **`2m 54s`** (`13.1x` faster) | **`~45s`** | **`174 / 174` (`100.0%`)** | `86 / 86` | `88 / 88` | `269.6 MiB` (`11.5%` of `2.5 GB`) |
+
+- **Shared Dependency Reuse**: `cuda-toolkit-win-x64-13.5.0-3a11a8adf5439b8a-v1` (`801.0 MiB` compressed) and `deps-boringssl-0.20261105.0-2df2b287f340-v1` (`49.6 MiB` compressed) restore in `19–31s` and `3–4s`, respectively.
+- **Total Managed Cache Footprint**: `1,402,656,189 bytes` (`1.31 GiB` across 6 active caches vs `8.0 GiB` target / `10.0 GiB` free limit).
+- **Local Hardware Verification (`NVIDIA GeForce RTX 5060 Laptop GPU`, driver `610.62`, CUDA UMD `13.3`)**:
+  - `scion-b12397-6c727e0-r1` (`llama-cli.exe --list-devices` + `llama-completion.exe -ngl 99 -fa on`): initialized `CUDA0` (`ARCHS = 750,800,860,890,900,1030,1200,1210`, `BLACKWELL_NATIVE_FP4 = 1`), executed custom Scion GGUF (`142/143/147`) and `LFM2.5-24B-A2B-UD-Q4_K_XL.gguf` (`-ngl 99 -ncmoe 25 -fa on`) on GPU.
+  - `strata-engine-b9381-03bb4f4` (`strata.exe`): loaded `Qwen3.6-35B-A3B` (`753` tensors, `2.09 GiB` + `2.72 GiB` hybrid experts on GPU) and generated tokens at `35.1 tok/s`.

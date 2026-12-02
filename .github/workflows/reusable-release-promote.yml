@@ -62,20 +62,35 @@ jobs:
           name: ${{ inputs.artifact_name }}
           path: dist
 
+      - name: Resolve package publication metadata
+        id: pkgmeta
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          pkgs = json.loads(Path("config/packages.json").read_text(encoding="utf-8"))["packages"]
+          pkg = pkgs["${{ inputs.package_id }}"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"display_name={pkg['display_name']}\n")
+              fh.write(f"publish_mode={pkg['publish_mode']}\n")
+              fh.write(f"updater_script={pkg.get('updater_script', '')}\n")
+              fh.write(f"manifest_path={pkg.get('manifest_path', '')}\n")
+          PY
+
       - name: Verify artifact checksums and BUILD-INFO.json
         run: |
           cd dist
           sha256sum -c SHA256SUMS.txt
-          python3 -c 'import json; d=json.load(open("BUILD-INFO.json")); assert d["version"]=="${{ inputs.version }}" and d["tag"]=="${{ inputs.tag }}"'
+          python3 -c 'import json; d=json.load(open("BUILD-INFO.json")); assert d["version"]=="${{ inputs.version }}" and d["tag"]=="${{ inputs.tag }}" and d["package_id"]=="${{ inputs.package_id }}"'
 
       - name: Generate build provenance attestation
-        if: ${{ inputs.promote_manifest && github.event_name != 'pull_request' }}
+        if: ${{ inputs.promote_manifest && steps.pkgmeta.outputs.publish_mode == 'release_and_scoop' && github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: "dist/*"
 
       - name: Create or verify GitHub Release (idempotent draft -> publish)
-        if: ${{ inputs.promote_manifest }}
+        if: ${{ inputs.promote_manifest && steps.pkgmeta.outputs.publish_mode == 'release_and_scoop' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -95,7 +110,7 @@ jobs:
             --repo "$REPO" \
             --target main \
             --draft \
-            --title "Scion llama.cpp ${{ inputs.version }} (Windows x64 CUDA 13)" \
+            --title "${{ steps.pkgmeta.outputs.display_name }} ${{ inputs.version }} (Windows x64 CUDA 13)" \
             --notes-file dist/SHA256SUMS.txt
 
           gh release upload "$TAG" \
@@ -109,21 +124,38 @@ jobs:
           gh release edit "$TAG" --repo "$REPO" --draft=false
 
       - name: Promote Scoop manifest and run unit verification
-        if: ${{ inputs.promote_manifest && inputs.package_id == 'llama-cpp-scion-cuda' }}
+        if: ${{ inputs.promote_manifest && steps.pkgmeta.outputs.publish_mode == 'release_and_scoop' && steps.pkgmeta.outputs.updater_script != '' && steps.pkgmeta.outputs.manifest_path != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -B scripts/update_llama_cpp_scion.py --tag "${{ inputs.tag }}" --output bucket/llama-cpp-scion-cuda.json
-          python3 -B scripts/test_update_llama_cpp_scion.py
-          if git diff --quiet bucket/llama-cpp-scion-cuda.json; then
+          UPDATER="${{ steps.pkgmeta.outputs.updater_script }}"
+          MANIFEST="${{ steps.pkgmeta.outputs.manifest_path }}"
+          python3 -B "$UPDATER" --tag "${{ inputs.tag }}" --output "$MANIFEST"
+          TEST_SCRIPT="$(dirname "$UPDATER")/test_$(basename "$UPDATER")"
+          if [ -f "$TEST_SCRIPT" ]; then
+            python3 -B "$TEST_SCRIPT"
+          fi
+          if git diff --quiet "$MANIFEST"; then
             echo "Manifest already up to date at ${{ inputs.version }}"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add bucket/llama-cpp-scion-cuda.json
-            git commit -m "Update llama-cpp-scion-cuda to ${{ inputs.version }} (CUDA 13)"
+            git add "$MANIFEST"
+            git commit -m "Update ${{ inputs.package_id }} to ${{ inputs.version }} (CUDA 13)"
+            git pull --rebase origin main
             git push
           fi
+
+      - name: Report publication and promotion summary
+        run: |
+          {
+            echo "### Release & Manifest Promotion: \`${{ inputs.package_id }}\`"
+            echo ""
+            echo "- Tag: \`${{ inputs.tag }}\` (version \`${{ inputs.version }}\`)"
+            echo "- Promote enabled: \`${{ inputs.promote_manifest }}\` (publish_mode: \`${{ steps.pkgmeta.outputs.publish_mode }}\`)"
+            echo "- Manifest path: \`${{ steps.pkgmeta.outputs.manifest_path }}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clear obsolete ccache entries (upstream action)
         if: ${{ inputs.ccache_key != '' }}
