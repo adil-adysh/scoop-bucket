@@ -69,7 +69,9 @@ def check_upstream_infra(
     release_yml = tf(f"https://raw.githubusercontent.com/{repo}/{head_sha}/.github/workflows/release.yml")
     upstream_cuda_13 = detect_upstream_cuda_versions(release_yml)
     current_toolkit_prefix = ".".join(tc["cuda"]["toolkit_version"].split(".")[:2])
-    toolkit_upgrade_candidate = any(v != current_toolkit_prefix for v in upstream_cuda_13)
+    toolkit_upgrade_candidate = any(
+        ".".join(v.split(".")[:2]) != current_toolkit_prefix for v in upstream_cuda_13
+    )
 
     return {
         "upstream_repo": repo,

@@ -100,6 +100,7 @@
                 "-DSTRATA_PORTABLE=ON",
                 "-DSTRATA_BUILD_HY4_FLASH=ON",
                 "-DSTRATA_KEEP_SYMBOLS=ON",
+                "-DCMAKE_CUDA_FLAGS=-Xcompiler=/Zc:preprocessor",
                 "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
                 "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
                 "-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache"
