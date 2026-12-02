@@ -361,7 +361,10 @@ try {
         throw "llama-scion-cli --help does not advertise -hf (BoringSSL HTTPS download support)!"
     }
     Invoke-Captured -FilePath 'llama-scion-bench' -Arguments @('--help') | Out-Null
-    Invoke-Captured -FilePath 'llama-scion-quantize' -Arguments @('--help') | Out-Null
+    $quantHelp = Invoke-Captured -FilePath 'llama-scion-quantize' -Arguments @('--help') -AllowFailure
+    if ($quantHelp.Output -notmatch 'allowed quantization types') {
+        throw "llama-scion-quantize --help did not print expected usage:`n$($quantHelp.Output)"
+    }
     Invoke-Captured -FilePath 'llama-scion-cli' -Arguments @('--list-devices') | Out-Null
 
     # Confirm BUILD-INFO.json present inside installed current dir
