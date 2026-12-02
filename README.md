@@ -1,6 +1,6 @@
 # scoop-bucket
 
-Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain`, `audio-cpp-cuda`, and `llama-cpp-prism-cuda`.
+Personal Scoop bucket for CLI tools published by [@adil-adysh](https://github.com/adil-adysh), including `git-explain`, `audio-cpp-cuda`, `llama-cpp-prism-cuda`, and `strata`.
 
 ## Add the Bucket
 
@@ -208,6 +208,82 @@ llama-prism-server `
 - **No GPU listed by `--list-devices`**: Confirm your NVIDIA driver supports CUDA 13.3 (`nvidia-smi`), and run `scoop reset llama-cpp-prism-cuda` if shims/junctions were disturbed.
 - **Model cache location**: Keep downloaded GGUF files in your Hugging Face cache or outside Scoop's versioned app directory so `scoop update`, `scoop reset`, and `scoop uninstall` never touch them.
 
+### strata (Strata Control CLI, Windows x64)
+
+[Strata](https://github.com/Niko1221/Strata) is a local AI inference runtime and orchestration CLI supporting hardware-specific CUDA/HIP/SYCL/Metal engines, hybrid CPU/GPU MoE execution, speculative decoding (DFlash2 / Native MTP), and OpenAI/Anthropic-compatible serving.
+
+`strata` in this bucket packages the official upstream Windows x64 Control CLI archive (`strata-control-*-windows-x86_64.zip`, with its private bundled Python 3.12 runtime) and exposes the `strata` Scoop shim while keeping internal engine binaries and Python helpers out of global `PATH`.
+
+#### Ownership & Self-Update Boundary
+
+- **Scoop owns the `strata` Control CLI**: `scoop install`, `scoop update strata`, `scoop reset strata`, and `scoop uninstall strata` manage the CLI version inside Scoop's app directory.
+- **Strata owns inference engines and models**: Strata downloads, cryptographically verifies (Ed25519 signed feed + per-file SHA-256), and test-starts hardware-specific engines (`strata-engine`, `strata-hy4`, `strata-inkling`) into `%LOCALAPPDATA%\Strata\components\engine`.
+- **Self-handover and CLI self-update prevention**: The Scoop wrapper (`bin\strata-scoop.cmd`) sets `STRATA_NO_HANDOVER=1` for each invocation so `components\control\active.json` never hijacks the Scoop-managed CLI, and passes `--no-control` to `strata update` / `strata components update` so Strata updates only engine components while Scoop handles Control CLI upgrades. Engine signature verification remains fully enabled.
+
+#### Requirements & Compatibility
+
+- **OS / Architecture**: Windows 10/11 x64 (`64bit`).
+- **GPU / CUDA Variant**: On NVIDIA GPUs, Strata detects the GPU and driver and selects either `cuda-cuda13` (`sm_75` through Blackwell `sm_120`/`compute_120`, requires NVIDIA driver `>= 580.65`) or `cuda-cuda12`. No system-wide CUDA Toolkit installation is required.
+- **Standalone / Desktop Coexistence**: If you previously installed Strata via upstream `install.ps1` (`%LOCALAPPDATA%\Strata\terminal\current\bin` on user `PATH`), verify command precedence with `Get-Command strata -All`. Scoop never overwrites `%LOCALAPPDATA%\Strata\terminal`.
+
+#### Install, Update, Reset, and Uninstall
+
+```powershell
+# Install
+scoop bucket add adil-adysh https://github.com/adil-adysh/scoop-bucket
+scoop install adil-adysh/strata
+
+# Update Control CLI via Scoop
+scoop update
+scoop update strata
+
+# Reset Scoop junctions and shim
+scoop reset strata
+
+# Uninstall Control CLI (preserves %LOCALAPPDATA%\Strata and %APPDATA%\Strata)
+scoop uninstall strata
+```
+
+#### Component Management, Hardware Detection, and Inference
+
+```powershell
+# Check CLI version and component health
+strata --version
+strata doctor
+
+# Inspect hardware detection and available signed engine updates (read-only)
+strata update --check
+
+# Install or update the signed GPU engine component (Control CLI remains Scoop-managed)
+strata update --yes
+strata components engines
+
+# Plan or launch a model (example: cached Qwen3.6-35B-A3B GGUF on port 8083)
+strata launch --plan --family qwen36 --model-path "<path-to-Qwen3.6-35B-A3B.gguf>" --context 4096 --vision off
+strata launch --family qwen36 --model-path "<path-to-Qwen3.6-35B-A3B.gguf>" --context 4096 --vision off --tune skip --port 8083 --yes --no-tui
+
+# Check running server status and stop cleanly
+strata launch --status
+strata launch --stop
+```
+
+#### Persistent Data & Cache Locations
+
+| Category | Location | Owner / Lifecycle |
+|---|---|---|
+| Control CLI & bundled Python | `%USERPROFILE%\scoop\apps\strata\<version>` | Scoop (`update`, `reset`, `uninstall`) |
+| Downloaded engine components & `.updates` | `%LOCALAPPDATA%\Strata\components` (`STRATA_COMPONENTS_DIR`) | Strata (`strata update`, `strata components ...`); preserved across Scoop operations |
+| Models & launch data | `%LOCALAPPDATA%\Strata\Strata-data` (`STRATA_DATA_DIR`), `%LOCALAPPDATA%\Strata\install` | User / Strata; preserved across Scoop operations |
+| Settings, profiles & presets | `%APPDATA%\Strata\settings.json`, `profiles\`, `launch-presets\` | User / Strata; preserved across Scoop operations |
+| Runtime logs & state | `%LOCALAPPDATA%\Strata\launch`, `runtime\`, `tuning\` | Strata; preserved across Scoop operations |
+
+Existing Hugging Face (`%USERPROFILE%\.cache\huggingface`) and `llama.cpp` model caches are never moved, modified, or deleted by `strata`.
+
+#### Known Limitations & Troubleshooting
+
+- **Scion GGUF format incompatibility**: Official upstream `Niko1221/Strata` defines GGML type IDs `143` (`PTQ1_0`) and `147` (`TQP5`) for Agention trellis models and does not support Scion's `Q2_0_G128` (`142`), `TQ1_0_G128` (`143`), or `Q4_0_G128` (`147`) GGUF models. Use `llama-cpp-scion-cuda` for Scion models.
+- **No engine installed yet**: `strata launch` or `strata update` downloads and verifies the GPU engine on first use (~513 MB download / 764 MB unpacked for `windows-x86_64-cuda-cuda13`).
+
 ## Maintainer Automation
 
 The manifests in this bucket are managed and kept up to date automatically:
@@ -217,3 +293,4 @@ The manifests in this bucket are managed and kept up to date automatically:
   - Automated test suites (`scripts/test_update_git_explain.py`) verifying manifest metadata, strict semver parsing, error handling, failure preservation, and workflow linting via `actionlint`.
   - An automated disposable Windows runner job (`windows-latest`) that bootstraps Scoop in an isolated runner temporary directory, registers the local bucket checkout, installs `adil-adysh/git-explain` (honoring the Git dependency), verifies both `git-explain -h` and `git explain -h` execution against the generated shim, and confirms clean uninstallation and shim removal.
 - **`llama-cpp-prism-cuda` Updater & CI**: `.github/workflows/update-llama-cpp-prism.yml` runs daily via `scripts/update_llama_cpp_prism.py` to track stable `PrismML-Eng/llama.cpp` releases (`prism-b<build>-<sha>`), verify paired Windows x64 CUDA 13.3 binary and `cudart` archives and SHA-256 digests, and enforce `llama-prism*` alias namespacing. `.github/workflows/test-llama-cpp-prism.yml` runs `scripts/test_update_llama_cpp_prism.py` and `scripts/test_llama_cpp_prism_scoop.ps1` on `windows-latest` to validate install, upgrade, reset, uninstall, and bidirectional coexistence with `versions/llama.cpp-cu13`.
+- **`strata` Updater & CI**: `.github/workflows/update-strata.yml` runs daily via `scripts/update_strata.py` to track stable `Niko1221/Strata` releases (`vX.Y.Z`), cross-verify `install-manifest.txt`, `SHA256SUMS.txt`, and GitHub release digests, and validate the Control archive layout and `--no-control` / `STRATA_NO_HANDOVER` protocol invariants. `.github/workflows/test-strata.yml` runs `scripts/test_update_strata.py` and `scripts/test_strata_scoop.ps1` on `windows-latest` to validate install, real upgrade (`0.2.23 -> 0.2.24`), handover prevention, reset, uninstall, and coexistence with `versions/llama.cpp-cu13`.
