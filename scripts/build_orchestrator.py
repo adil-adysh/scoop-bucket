@@ -59,6 +59,24 @@ def _find_latest_package_release(releases: list[dict], tag_prefix: str) -> dict 
     return best[3] if best else None
 
 
+def _max_existing_rebuild_for_commit(releases: list[dict], tag_prefix: str, short_commit: str) -> int | None:
+    """Return the highest existing rebuild suffix for a given tag_prefix and short commit, or None."""
+    pat = re.compile(
+        rf"^{re.escape(tag_prefix)}b\d+-{re.escape(short_commit)}(?:-r(\d+))?$",
+        flags=re.ASCII,
+    )
+    highest: int | None = None
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        m = pat.fullmatch(rel.get("tag_name") or "")
+        if m:
+            num = int(m.group(1) or 0)
+            if highest is None or num > highest:
+                highest = num
+    return highest
+
+
 def _release_has_expected_assets(release: dict, archive_prefix: str, version: str, cudart_name: str, cuda_major: str) -> bool:
     names = {a.get("name") for a in release.get("assets", [])}
     bin_generic = f"{archive_prefix}-{version}-bin-win-cuda-{cuda_major}-x64.zip"
@@ -91,7 +109,9 @@ def evaluate_build_necessity(
     short_commit = upstream_commit[:7]
 
     releases = fetcher(f"https://api.github.com/repos/{bucket_repo}/releases?per_page=30")
-    latest_rel = _find_latest_package_release(releases if isinstance(releases, list) else [], pkg["tag_prefix"])
+    release_list = releases if isinstance(releases, list) else []
+    latest_rel = _find_latest_package_release(release_list, pkg["tag_prefix"])
+    max_existing_for_sha = _max_existing_rebuild_for_commit(release_list, pkg["tag_prefix"], short_commit)
 
     last_info: dict[str, Any] = {}
     last_version: str | None = None
@@ -114,10 +134,16 @@ def evaluate_build_necessity(
     reason = "up_to_date"
     rebuild_number = 0
 
+    def _next_rebuild() -> int:
+        base = last_rebuild if (latest_rel and last_commit == upstream_commit) else -1
+        if max_existing_for_sha is not None:
+            base = max(base, max_existing_for_sha)
+        return base + 1 if base >= 0 else 0
+
     if force_rebuild or clean_build:
         should_build = True
         reason = "manual_force_or_clean_rebuild"
-        rebuild_number = (last_rebuild + 1) if (latest_rel and last_commit == upstream_commit) else 0
+        rebuild_number = _next_rebuild()
     elif pkg.get("publish_mode") == "validation_only":
         # Validation-only engine builds trigger when upstream branch commit advances or force_rebuild is set.
         if not latest_rel or last_commit != upstream_commit:
@@ -129,15 +155,15 @@ def evaluate_build_necessity(
     elif not assets_complete:
         should_build = True
         reason = "incomplete_release_assets"
-        rebuild_number = (last_rebuild + 1) if last_commit == upstream_commit else 0
+        rebuild_number = _next_rebuild()
     elif last_commit != upstream_commit:
         should_build = True
         reason = "upstream_revision_changed"
-        rebuild_number = 0
+        rebuild_number = _next_rebuild() if (last_commit is None and max_existing_for_sha is not None) else 0
     elif last_cfg_hash != plan["config_hash"]:
         should_build = True
         reason = "toolchain_or_config_changed"
-        rebuild_number = last_rebuild + 1
+        rebuild_number = _next_rebuild()
 
     return {
         "package_id": package_id,
@@ -228,9 +254,66 @@ def build_provenance(
     }
 
 
+def parse_ccache_logfile(log_path: Path) -> dict[str, int]:
+    """Parse a ccache log file and split cache hits/misses between C/C++ and CUDA (nvcc)."""
+    counts = {
+        "c_cxx_hits": 0,
+        "c_cxx_misses": 0,
+        "c_cxx_uncacheable": 0,
+        "cuda_hits": 0,
+        "cuda_misses": 0,
+        "cuda_uncacheable": 0,
+    }
+    if not log_path.is_file():
+        return counts
+
+    pid_lang: dict[str, str] = {}
+    line_re = re.compile(r"^\[[^\]]+\s+(\d+)\]\s+(.*)$")
+    for raw_line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = line_re.match(raw_line)
+        if not m:
+            continue
+        pid, body = m.group(1), m.group(2)
+        if body.startswith("Command line:"):
+            lower = body.lower()
+            if "nvcc" in lower or re.search(r"\.(?:cu)\b", lower) or " -x cu " in lower:
+                pid_lang[pid] = "cuda"
+            else:
+                pid_lang[pid] = "c_cxx"
+        elif body.startswith("Result:"):
+            result = body.split(":", 1)[1].strip().lower()
+            lang = pid_lang.get(pid, "c_cxx")
+            if "hit" in result:
+                counts[f"{lang}_hits"] += 1
+            elif "miss" in result:
+                counts[f"{lang}_misses"] += 1
+            elif result not in ("called_for_link", "called_for_preprocessing"):
+                counts[f"{lang}_uncacheable"] += 1
+    return counts
+
+
 def render_step_summary(meta: dict[str, Any]) -> str:
     """Format an actionable GitHub Actions job summary markdown block."""
     ccache = meta.get("ccache_stats") or {}
+    hits = int(ccache.get("hits", 0) or 0)
+    misses = int(ccache.get("misses", 0) or 0)
+    total_calls = hits + misses
+    hit_rate = f"{(hits / total_calls) * 100:.1f}%" if total_calls > 0 else "n/a"
+
+    lang_breakdown = ""
+    if any(k in ccache for k in ("c_cxx_hits", "c_cxx_misses", "cuda_hits", "cuda_misses")):
+        lang_breakdown = (
+            f" (C/C++ `{ccache.get('c_cxx_hits', 0)}/{ccache.get('c_cxx_misses', 0)}`, "
+            f"CUDA `{ccache.get('cuda_hits', 0)}/{ccache.get('cuda_misses', 0)}`, "
+            f"CUDA uncacheable `{ccache.get('cuda_uncacheable', 0)}`)"
+        )
+
+    artifacts = meta.get("artifacts") or {}
+    art_text = ", ".join(
+        f"`{name}` ({info.get('size_bytes', 0) / (1024 * 1024):.1f} MiB)"
+        for name, info in sorted(artifacts.items())
+    ) or "n/a"
+
     lines = [
         f"## Build & Provenance Summary: `{meta.get('package_id')}`",
         "",
@@ -243,8 +326,10 @@ def render_step_summary(meta: dict[str, Any]) -> str:
         f"| Compiler | `{meta.get('compiler_version', 'MSVC')}` |",
         f"| CUDA Major / Toolkit | `CUDA {meta.get('cuda_major')}` (Toolkit `{meta.get('cuda_toolkit')}`) |",
         f"| CUDA Architectures | `{meta.get('cuda_architectures')}` |",
-        f"| ccache Restore / Stats | hit=`{ccache.get('cache_hit', 'unknown')}` / hits=`{ccache.get('hits', 0)}` misses=`{ccache.get('misses', 0)}` size=`{ccache.get('cache_size', 'n/a')}` |",
+        f"| Shared Dependency Caches | CUDA=`{ccache.get('cuda_cache_hit', 'unknown')}` ({ccache.get('cuda_setup_s', 'n/a')} s) / BoringSSL=`{ccache.get('bssl_cache_hit', 'unknown')}` ({ccache.get('bssl_setup_s', 'n/a')} s) |",
+        f"| ccache Restore / Stats | restored=`{ccache.get('cache_hit', 'unknown')}` / hits=`{hits}` misses=`{misses}` ({hit_rate}){lang_breakdown} size=`{ccache.get('cache_size', 'n/a')}` |",
         f"| Build / Validation | `{meta.get('validation_status', 'ok')}` ({meta.get('build_duration_s', 'n/a')} s compile) |",
+        f"| Packaged Artifacts | {art_text} |",
         f"| Publication / Promotion | `{meta.get('publish_status', 'n/a')}` |",
         "",
     ]
@@ -290,7 +375,13 @@ def main() -> None:
     p_meta.add_argument("--toolkit-override", default=None)
     p_meta.add_argument("--summary-file", default=None)
 
+    p_cc = sub.add_parser("parse-ccache-log", help="Parse ccache log file for C/C++ vs CUDA stats")
+    p_cc.add_argument("--log-file", required=True)
+
     args = parser.parse_args()
+    if args.cmd == "parse-ccache-log":
+        print(json.dumps(parse_ccache_logfile(Path(args.log_file))))
+        return
     if args.cmd == "plan":
         res = evaluate_build_necessity(
             package_id=args.package_id,

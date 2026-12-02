@@ -115,6 +115,12 @@ def package_build(
             continue
         shutil.copy2(dll, stage_bin / dll.name)
 
+    missing_dlls = [d for d in (pkg.get("required_bin_dlls") or []) if not (stage_bin / d).is_file()]
+    if missing_dlls:
+        raise FileNotFoundError(
+            f"Missing required non-CUDA runtime DLL(s) {missing_dlls} in {bin_src}"
+        )
+
     for doc_name in ("LICENSE", "README.md"):
         doc_path = source_dir / doc_name
         if doc_path.is_file():

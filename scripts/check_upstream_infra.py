@@ -36,8 +36,13 @@ def default_text_fetcher(url: str, timeout: int = 30) -> str:
 
 
 def detect_upstream_cuda_versions(workflow_text: str) -> list[str]:
-    """Extract CUDA 13.x versions referenced in upstream windows-cuda workflow matrix."""
+    """Extract active CUDA 13.x versions referenced in upstream windows-cuda workflow matrices."""
     return sorted(set(re.findall(r"cuda:\s*['\"]?(13\.\d+(?:\.\d+)?)['\"]?", workflow_text)))
+
+
+def _minor_tuple(version_str: str) -> tuple[int, int]:
+    parts = version_str.split(".")
+    return (int(parts[0]), int(parts[1]))
 
 
 def check_upstream_infra(
@@ -66,12 +71,15 @@ def check_upstream_infra(
             if fname in watched:
                 changed_watched.append({"filename": fname, "status": f.get("status", "modified")})
 
-    release_yml = tf(f"https://raw.githubusercontent.com/{repo}/{head_sha}/.github/workflows/release.yml")
-    upstream_cuda_13 = detect_upstream_cuda_versions(release_yml)
-    current_toolkit_prefix = ".".join(tc["cuda"]["toolkit_version"].split(".")[:2])
-    toolkit_upgrade_candidate = any(
-        ".".join(v.split(".")[:2]) != current_toolkit_prefix for v in upstream_cuda_13
-    )
+    workflow_texts: list[str] = []
+    for path in (".github/workflows/release.yml", ".github/workflows/build-cuda-windows.yml"):
+        try:
+            workflow_texts.append(tf(f"https://raw.githubusercontent.com/{repo}/{head_sha}/{path}"))
+        except OSError:
+            pass
+    upstream_cuda_13 = detect_upstream_cuda_versions("\n".join(workflow_texts))
+    cur_minor = _minor_tuple(tc["cuda"]["toolkit_version"])
+    toolkit_upgrade_candidate = any(_minor_tuple(v) > cur_minor for v in upstream_cuda_13)
 
     return {
         "upstream_repo": repo,

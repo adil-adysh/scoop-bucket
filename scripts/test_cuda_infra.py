@@ -258,6 +258,173 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
         self.assertTrue(res["toolkit_upgrade_candidate"])
         self.assertEqual(res["upstream_cuda_13_versions"], ["13.6"])
 
+        detected = infra.detect_upstream_cuda_versions(
+            "cuda: '13.5'\ncuda: '13.6.0'\n"
+        )
+        self.assertEqual(detected, ["13.5", "13.6.0"])
+
+    def test_orchestrator_tag_collision_avoidance_clean_and_validation_only(self):
+        plan = tc_cfg.resolve_package_plan("llama-cpp-scion-cuda")
+        cur_hash = plan["config_hash"]
+        commit_sha = "6c727e0bccd530dd4cf10ac13bc6b3c219d9f243"
+        releases = [
+            {
+                "tag_name": "scion-b12397-6c727e0-r1",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {"name": "llama-scion-b12397-6c727e0-r1-bin-win-cuda-13-x64.zip", "browser_download_url": "u1"},
+                    {"name": "cudart-llama-bin-win-cuda-13-x64.zip", "browser_download_url": "u2"},
+                    {"name": "BUILD-INFO.json", "browser_download_url": "https://example.invalid/bi"},
+                    {"name": "SHA256SUMS.txt", "browser_download_url": "u4"},
+                ],
+            },
+            {
+                "tag_name": "scion-b12397-6c727e0-r2",
+                "draft": True,
+                "prerelease": False,
+                "assets": [],
+            },
+        ]
+
+        def fetcher(url):
+            if "/commits/" in url:
+                return {"sha": commit_sha}
+            if "/releases?" in url:
+                return releases
+            if url == "https://example.invalid/bi":
+                return {"upstream_commit": commit_sha, "config_hash": "stale", "rebuild_number": 1}
+            raise AssertionError(url)
+
+        d_tc = orch.evaluate_build_necessity("llama-cpp-scion-cuda", json_fetcher=fetcher)
+        self.assertTrue(d_tc["should_build"])
+        self.assertEqual(d_tc["rebuild_number"], 3)
+
+        d_clean = orch.evaluate_build_necessity("llama-cpp-scion-cuda", clean_build=True, json_fetcher=fetcher)
+        self.assertTrue(d_clean["should_build"])
+        self.assertEqual(d_clean["reason"], "manual_force_or_clean_rebuild")
+        self.assertEqual(d_clean["rebuild_number"], 3)
+
+        d_strata = orch.evaluate_build_necessity(
+            "strata",
+            json_fetcher=lambda u: {"sha": "a" * 40} if "/commits/" in u else [],
+        )
+        self.assertTrue(d_strata["should_build"])
+        self.assertEqual(d_strata["reason"], "upstream_revision_changed_or_unbuilt")
+
+    def test_ccache_logfile_split_and_step_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "ccache.log"
+            log_file.write_text(
+                "\n".join(
+                    [
+                        "[2026-12-02T18:10:00.100 101] Command line: ccache cl.exe /c foo.cpp",
+                        "[2026-12-02T18:10:00.120 101] Result: direct_cache_hit",
+                        "[2026-12-02T18:10:01.100 102] Command line: ccache cl.exe /c bar.c",
+                        "[2026-12-02T18:10:01.200 102] Result: cache_miss",
+                        "[2026-12-02T18:10:02.100 103] Command line: ccache nvcc.exe -c kernel.cu",
+                        "[2026-12-02T18:10:02.150 103] Result: direct_cache_hit",
+                        "[2026-12-02T18:10:03.100 104] Command line: ccache nvcc.exe -c flash.cu",
+                        "[2026-12-02T18:10:03.250 104] Result: cache_miss",
+                        "[2026-12-02T18:10:04.100 105] Command line: ccache nvcc.exe -c weird.cu",
+                        "[2026-12-02T18:10:04.260 105] Result: unsupported_compiler_option",
+                        "[2026-12-02T18:10:05.100 106] Command line: ccache link.exe foo.obj",
+                        "[2026-12-02T18:10:05.200 106] Result: called_for_link",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            counts = orch.parse_ccache_logfile(log_file)
+            self.assertEqual(
+                counts,
+                {
+                    "c_cxx_hits": 1,
+                    "c_cxx_misses": 1,
+                    "c_cxx_uncacheable": 0,
+                    "cuda_hits": 1,
+                    "cuda_misses": 1,
+                    "cuda_uncacheable": 1,
+                },
+            )
+            md = orch.render_step_summary(
+                {
+                    "package_id": "llama-cpp-scion-cuda",
+                    "decision_reason": "upstream_revision_changed",
+                    "version": "b12397-6c727e0-r1",
+                    "tag": "scion-b12397-6c727e0-r1",
+                    "upstream_repo": "sky-is-green/scion-llama.cpp",
+                    "upstream_commit": "6c727e0bccd530dd4cf10ac13bc6b3c219d9f243",
+                    "config_hash": "abcdef0123456789" * 4,
+                    "infra_revision": 1,
+                    "compiler_version": "Version 19.44.35230 for x64",
+                    "cuda_major": "13",
+                    "cuda_toolkit": "13.5.0",
+                    "cuda_architectures": "75-virtual;120a-real",
+                    "ccache_stats": dict(
+                        counts,
+                        cache_hit=True,
+                        hits=2,
+                        misses=2,
+                        cache_size="0.5 GB",
+                        cuda_cache_hit=True,
+                        bssl_cache_hit=True,
+                        cuda_setup_s="18",
+                        bssl_setup_s="3",
+                    ),
+                    "artifacts": {"llama-scion.zip": {"size_bytes": 100 * 1024 * 1024}},
+                    "build_duration_s": "120",
+                    "validation_status": "passed",
+                    "publish_status": "published",
+                }
+            )
+            self.assertIn("C/C++ `1/1`", md)
+            self.assertIn("CUDA `1/1`", md)
+            self.assertIn("50.0%", md)
+            self.assertIn("100.0 MiB", md)
+
+    def test_package_build_missing_required_dll_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            bld = t / "build" / "bin" / "Release"
+            src = t / "src"
+            cu = t / "cuda" / "bin" / "x64"
+            dist = t / "dist"
+            bld.mkdir(parents=True)
+            src.mkdir(parents=True)
+            cu.mkdir(parents=True)
+            pkg = tc_cfg.load_packages_config()["llama-cpp-scion-cuda"]
+            for exe in pkg["required_core_exes"]:
+                (bld / exe).write_bytes(b"MZ-clean\x00")
+            # Intentionally omit ggml-cuda.dll
+            for dll in pkg["required_bin_dlls"]:
+                if dll != "ggml-cuda.dll":
+                    (bld / dll).write_bytes(b"MZ-dll\x00")
+            for rdll in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
+                (cu / rdll).write_bytes(b"MZ-cu\x00")
+
+            with self.assertRaises(FileNotFoundError):
+                pack.package_build(
+                    package_id="llama-cpp-scion-cuda",
+                    build_dir=t / "build",
+                    source_dir=src,
+                    cuda_path=t / "cuda",
+                    dist_dir=dist,
+                    upstream_commit="6c727e0bccd530dd4cf10ac13bc6b3c219d9f243",
+                    build_number=12397,
+                    version="b12397-6c727e0-r1",
+                    tag="scion-b12397-6c727e0-r1",
+                    rebuild_number=1,
+                    compiler_version="MSVC 19.44",
+                    infra_commit="deadbeef",
+                )
+
+    def test_cache_budget_empty_recovery(self):
+        budgets = tc_cfg.load_toolchain_config()["cache"]["budgets_gb"]
+        plan = budget.plan_cache_pruning([], budgets_gb=budgets, target_aggregate_gb=8.0)
+        self.assertEqual(plan["before_bytes"], 0)
+        self.assertEqual(plan["after_bytes"], 0)
+        self.assertEqual(plan["deletions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
