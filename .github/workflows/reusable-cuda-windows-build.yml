@@ -230,15 +230,16 @@ jobs:
             $prevPref = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-              & cmd /c $command
+              & cmd /c $command | Out-Host
               return [int]$LASTEXITCODE
             } finally {
               $ErrorActionPreference = $prevPref
             }
           }
 
-          $clBanner = (& cmd /c "call `"$vcvars`" x64 >nul && cl 2>&1" | Select-String 'Version [0-9]+\.[0-9]+[^\r\n]*' | Select-Object -First 1)
-          $clLine = if ($clBanner) { $clBanner.Matches[0].Value.Trim() } else { 'MSVC 19.44 (VS 2022 x64)' }
+          $clBanner = (& cmd /c "call `"$vcvars`" x64 >nul && cl 2>&1" | Out-String)
+          $clMatch = [regex]::Match($clBanner, 'Version [0-9]+\.[0-9]+[^\r\n]*')
+          $clLine = if ($clMatch.Success) { $clMatch.Value.Trim() } else { 'MSVC 19.44 (VS 2022 x64)' }
 
           $cfgCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgs -join ' ')"
           $cfgCode = Invoke-CmdStream $cfgCmd
