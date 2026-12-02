@@ -385,6 +385,39 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
             self.assertIn("50.0%", md)
             self.assertIn("100.0 MiB", md)
 
+            bld_dir = Path(tmp) / "build"
+            bld_dir.mkdir()
+            (bld_dir / "build-Release.ninja").write_text(
+                "\n".join(
+                    [
+                        "build a.cpp.obj: CXX_COMPILER__strata_Release ../a.cpp",
+                        "build b.c.obj: C_COMPILER__strata_Release ../b.c",
+                        "build c.cu.obj: CUDA_COMPILER__strata_Release ../c.cu",
+                        "build d.cu.obj: CUDA_COMPILER__strata_Release ../d.cu",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (bld_dir / ".ninja_log").write_text(
+                "\n".join(
+                    [
+                        "# ninja log v5",
+                        "0\t100\t0\ta.cpp.obj\t1",
+                        "0\t120\t0\tb.c.obj\t2",
+                        "0\t180\t0\tc.cu.obj\t3",
+                        "0\t25000\t0\td.cu.obj\t4",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            split_warm = orch.analyze_ninja_ccache_split(bld_dir, total_hits=4, total_misses=0, cuda_ccache_used=True)
+            self.assertEqual(split_warm["c_cxx_hits"], 2)
+            self.assertEqual(split_warm["cuda_hits"], 2)
+            split_partial = orch.analyze_ninja_ccache_split(bld_dir, total_hits=3, total_misses=1, cuda_ccache_used=True)
+            self.assertEqual(split_partial["c_cxx_hits"], 2)
+            self.assertEqual(split_partial["cuda_hits"], 1)
+            self.assertEqual(split_partial["cuda_misses"], 1)
+
     def test_package_build_missing_required_dll_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)

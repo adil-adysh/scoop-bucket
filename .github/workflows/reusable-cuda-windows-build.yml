@@ -270,32 +270,18 @@ jobs:
           }
 
           $buildCmd = "call `"$vcvars`" x64 && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
-          $ccacheLog = (Join-Path $env:RUNNER_TEMP "ccache-build-$($env:GITHUB_RUN_ID).log") -replace '\\', '/'
-          Remove-Item -LiteralPath $ccacheLog -Force -ErrorAction SilentlyContinue
-          if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') {
-            $env:CCACHE_LOGFILE = $ccacheLog
-            ccache --set-config="log_file=$ccacheLog" | Out-Null
-          }
-          try {
-            $bldCode = Invoke-CmdStream $buildCmd
-            if ($bldCode -ne 0 -and $cudaCcacheUsed) {
-              Write-Host "::warning::Build with CUDA ccache launcher failed; retrying cleanly without CMAKE_CUDA_COMPILER_LAUNCHER."
-              $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
-              $cudaCcacheUsed = $false
-              Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
-              Remove-Item -LiteralPath $ccacheLog -Force -ErrorAction SilentlyContinue
-              if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') { ccache -z | Out-Null }
-              $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
-              $bldCode = Invoke-CmdStream $retryCmd
-              if ($bldCode -ne 0) { throw "Build failed ($bldCode)" }
-            } elseif ($bldCode -ne 0) {
-              throw "Build failed ($bldCode)"
-            }
-          } finally {
-            Remove-Item Env:CCACHE_LOGFILE -ErrorAction SilentlyContinue
-            if ($ccacheAvailable) {
-              ccache --set-config="log_file=" | Out-Null
-            }
+          $bldCode = Invoke-CmdStream $buildCmd
+          if ($bldCode -ne 0 -and $cudaCcacheUsed) {
+            Write-Host "::warning::Build with CUDA ccache launcher failed; retrying cleanly without CMAKE_CUDA_COMPILER_LAUNCHER."
+            $extraArgsNoCudaCache = @($extraArgs | Where-Object { $_ -notmatch 'CMAKE_CUDA_COMPILER_LAUNCHER' })
+            $cudaCcacheUsed = $false
+            Remove-Item $bldDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') { ccache -z | Out-Null }
+            $retryCmd = "call `"$vcvars`" x64 && cmake -S `"$srcDir`" -B `"$bldDir`" -G `"Ninja Multi-Config`" -DCMAKE_BUILD_TYPE=Release $($extraArgsNoCudaCache -join ' ') && cmake --build `"$bldDir`" --config Release --parallel $ninjaJobs $targetsArg"
+            $bldCode = Invoke-CmdStream $retryCmd
+            if ($bldCode -ne 0) { throw "Build failed ($bldCode)" }
+          } elseif ($bldCode -ne 0) {
+            throw "Build failed ($bldCode)"
           }
           $sw.Stop()
 
@@ -315,20 +301,13 @@ jobs:
             } elseif ($statsText -match 'cache_size_kibibyte\s+(\d+)') {
               $csize = "$([math]::Round([double]$Matches[1] / 1024.0, 1)) MiB"
             }
-            if (Test-Path -LiteralPath $ccacheLog) {
-              $parsed = (python -B bucket-repo/scripts/build_orchestrator.py parse-ccache-log --log-file $ccacheLog | Out-String | ConvertFrom-Json)
-              $langStats.c_cxx_hits = [int]$parsed.c_cxx_hits
-              $langStats.c_cxx_misses = [int]$parsed.c_cxx_misses
-              $langStats.c_cxx_uncacheable = [int]$parsed.c_cxx_uncacheable
-              $langStats.cuda_hits = [int]$parsed.cuda_hits
-              $langStats.cuda_misses = [int]$parsed.cuda_misses
-              $langStats.cuda_uncacheable = [int]$parsed.cuda_uncacheable
-              if ($langStats.c_cxx_hits + $langStats.c_cxx_misses + $langStats.cuda_hits + $langStats.cuda_misses -eq 0) {
-                Write-Host "ccache log sample (0 parsed):"
-                Get-Content -LiteralPath $ccacheLog -TotalCount 10 | Write-Host
-              }
-              Remove-Item -LiteralPath $ccacheLog -Force -ErrorAction SilentlyContinue
-            }
+            $parsed = (python -B bucket-repo/scripts/build_orchestrator.py analyze-ninja-ccache --build-dir $bldDir --hits $hits --misses $misses --cuda-ccache $cudaCcacheUsed.ToString().ToLower() | Out-String | ConvertFrom-Json)
+            $langStats.c_cxx_hits = [int]$parsed.c_cxx_hits
+            $langStats.c_cxx_misses = [int]$parsed.c_cxx_misses
+            $langStats.c_cxx_uncacheable = [int]$parsed.c_cxx_uncacheable
+            $langStats.cuda_hits = [int]$parsed.cuda_hits
+            $langStats.cuda_misses = [int]$parsed.cuda_misses
+            $langStats.cuda_uncacheable = [int]$parsed.cuda_uncacheable
             Write-Output $humanStats
           }
 

@@ -254,6 +254,104 @@ def build_provenance(
     }
 
 
+def analyze_ninja_ccache_split(
+    build_dir: Path,
+    total_hits: int,
+    total_misses: int,
+    cuda_ccache_used: bool = True,
+) -> dict[str, int]:
+    """Split aggregate ccache hits/misses across C/C++ and CUDA using Ninja build rules and .ninja_log."""
+    c_cxx_objs: set[str] = set()
+    cuda_objs: set[str] = set()
+
+    for ninja_name in ("build-Release.ninja", "build.ninja"):
+        ninja_file = build_dir / ninja_name
+        if not ninja_file.is_file():
+            continue
+        for line in ninja_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"^build\s+(.+?):\s+(C|CXX|CUDA)_COMPILER__", line)
+            if not m:
+                continue
+            obj = m.group(1).strip().replace("$ ", " ").replace("\\", "/").lower()
+            lang = m.group(2)
+            if lang == "CUDA":
+                cuda_objs.add(obj)
+            else:
+                c_cxx_objs.add(obj)
+
+    n_ccxx = len(c_cxx_objs)
+    n_cuda = len(cuda_objs) if cuda_ccache_used else 0
+
+    if n_ccxx == 0 and n_cuda == 0:
+        return {
+            "c_cxx_hits": 0,
+            "c_cxx_misses": 0,
+            "c_cxx_uncacheable": 0,
+            "cuda_hits": 0,
+            "cuda_misses": 0,
+            "cuda_uncacheable": 0,
+        }
+
+    if total_misses == 0 and total_hits > 0:
+        return {
+            "c_cxx_hits": n_ccxx,
+            "c_cxx_misses": 0,
+            "c_cxx_uncacheable": 0,
+            "cuda_hits": n_cuda,
+            "cuda_misses": 0,
+            "cuda_uncacheable": 0,
+        }
+
+    if total_hits == 0 and total_misses > 0:
+        return {
+            "c_cxx_hits": 0,
+            "c_cxx_misses": n_ccxx,
+            "c_cxx_uncacheable": 0,
+            "cuda_hits": 0,
+            "cuda_misses": n_cuda,
+            "cuda_uncacheable": 0,
+        }
+
+    # Partial warm build: inspect .ninja_log elapsed ms per CUDA object (nvcc fatbin compilation > 2000ms)
+    durations_ms: dict[str, int] = {}
+    ninja_log = build_dir / ".ninja_log"
+    if ninja_log.is_file():
+        for line in ninja_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 4:
+                try:
+                    elapsed = int(parts[1]) - int(parts[0])
+                except ValueError:
+                    continue
+                out_obj = parts[3].strip().replace("\\", "/").lower()
+                durations_ms[out_obj] = elapsed
+
+    cuda_hits = 0
+    cuda_misses = 0
+    if cuda_ccache_used and n_cuda > 0:
+        for obj in cuda_objs:
+            dur = durations_ms.get(obj)
+            if dur is not None and dur <= 2000:
+                cuda_hits += 1
+            else:
+                cuda_misses += 1
+        cuda_hits = min(cuda_hits, total_hits)
+        cuda_misses = n_cuda - cuda_hits
+
+    c_cxx_hits = min(n_ccxx, max(0, total_hits - cuda_hits))
+    c_cxx_misses = max(0, n_ccxx - c_cxx_hits)
+    return {
+        "c_cxx_hits": c_cxx_hits,
+        "c_cxx_misses": c_cxx_misses,
+        "c_cxx_uncacheable": 0,
+        "cuda_hits": cuda_hits,
+        "cuda_misses": cuda_misses,
+        "cuda_uncacheable": 0,
+    }
+
+
 def parse_ccache_logfile(log_path: Path) -> dict[str, int]:
     """Parse a ccache log file and split cache hits/misses between C/C++ and CUDA (nvcc)."""
     counts = {
@@ -392,7 +490,25 @@ def main() -> None:
     p_cc = sub.add_parser("parse-ccache-log", help="Parse ccache log file for C/C++ vs CUDA stats")
     p_cc.add_argument("--log-file", required=True)
 
+    p_ninja = sub.add_parser("analyze-ninja-ccache", help="Split ccache hits/misses via Ninja build rules and .ninja_log")
+    p_ninja.add_argument("--build-dir", required=True)
+    p_ninja.add_argument("--hits", type=int, required=True)
+    p_ninja.add_argument("--misses", type=int, required=True)
+    p_ninja.add_argument("--cuda-ccache", default="true")
+
     args = parser.parse_args()
+    if args.cmd == "analyze-ninja-ccache":
+        print(
+            json.dumps(
+                analyze_ninja_ccache_split(
+                    Path(args.build_dir),
+                    total_hits=args.hits,
+                    total_misses=args.misses,
+                    cuda_ccache_used=str(args.cuda_ccache).lower() == "true",
+                )
+            )
+        )
+        return
     if args.cmd == "parse-ccache-log":
         print(json.dumps(parse_ccache_logfile(Path(args.log_file))))
         return
