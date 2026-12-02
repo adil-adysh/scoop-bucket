@@ -4,10 +4,11 @@
     "upstream_reference": {
         "repo": "ggml-org/llama.cpp",
         "branch": "master",
-        "commit": "0df40737cdbfc607aab2f21a5b75eec6d36be656",
-        "commit_date": "2026-12-02T12:04:31Z",
+        "commit": "ee4671584cbb7da8a281e7ee846c61083fb63f58",
+        "commit_date": "2026-12-02T17:46:17Z",
         "watched_paths": [
             ".github/workflows/release.yml",
+            ".github/workflows/release-publish.yml",
             ".github/workflows/build-cuda-windows.yml",
             ".github/actions/windows-setup-cuda/action.yml",
             ".github/actions/ccache-clear/action.yml",
@@ -41,7 +42,7 @@
         "architectures": "75-virtual;80-virtual;86-real;89-real;90-virtual;103-real;120a-real;121a-real",
         "min_driver_minor_compat": "580.65",
         "verified_driver": "610.62",
-        "driver_compatibility_notes": "CUDA 13.x minor-version compatibility supports NVIDIA R580+ drivers (>= 580.65). Native SASS targets (86-real, 89-real, 120a-real) run directly on RTX 5060 (driver 610.62 / CUDA UMD 13.3); virtual PTX targets (75-virtual, 80-virtual, 90-virtual) require a driver PTX JIT supporting the toolkit's PTX ISA."
+        "driver_compatibility_notes": "CUDA 13.x minor-version compatibility supports NVIDIA R580+ drivers (>= 580.65) for baseline CUDA 13 runtime ABIs, while CUDA 13.5 corresponds to the R620 driver branch. Native SASS targets (86-real, 89-real, 103-real, 120a-real, 121a-real) execute directly without PTX JIT across compatible R580+/R610+ drivers (tested on RTX 5060 driver 610.62 / CUDA UMD 13.3); virtual PTX-only targets (75-virtual, 80-virtual, 90-virtual) embed CUDA 13.5 PTX ISA and may require a driver whose PTX JIT supports CUDA 13.5 (R620+)."
     },
     "toolchain": {
         "runner": "windows-2022",
