@@ -264,7 +264,7 @@ def analyze_ninja_ccache_split(
     c_cxx_objs: set[str] = set()
     cuda_objs: set[str] = set()
 
-    for ninja_name in ("build-Release.ninja", "build.ninja"):
+    for ninja_name in ("CMakeFiles/impl-Release.ninja", "build-Release.ninja", "build.ninja"):
         ninja_file = build_dir / ninja_name
         if not ninja_file.is_file():
             continue
@@ -278,6 +278,27 @@ def analyze_ninja_ccache_split(
                 cuda_objs.add(obj)
             else:
                 c_cxx_objs.add(obj)
+
+    durations_ms: dict[str, int] = {}
+    ninja_log = build_dir / ".ninja_log"
+    use_log_fallback = not c_cxx_objs and not cuda_objs
+    if ninja_log.is_file():
+        for line in ninja_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 4:
+                try:
+                    elapsed = int(parts[1]) - int(parts[0])
+                except ValueError:
+                    continue
+                out_obj = parts[3].strip().replace("\\", "/").lower()
+                durations_ms[out_obj] = elapsed
+                if use_log_fallback:
+                    if out_obj.endswith(".cu.obj") or out_obj.endswith(".cu.o"):
+                        cuda_objs.add(out_obj)
+                    elif out_obj.endswith((".c.obj", ".cpp.obj", ".cc.obj", ".cxx.obj", ".c.o", ".cpp.o")):
+                        c_cxx_objs.add(out_obj)
 
     n_ccxx = len(c_cxx_objs)
     n_cuda = len(cuda_objs) if cuda_ccache_used else 0
@@ -313,21 +334,6 @@ def analyze_ninja_ccache_split(
         }
 
     # Partial warm build: inspect .ninja_log elapsed ms per CUDA object (nvcc fatbin compilation > 2000ms)
-    durations_ms: dict[str, int] = {}
-    ninja_log = build_dir / ".ninja_log"
-    if ninja_log.is_file():
-        for line in ninja_log.read_text(encoding="utf-8", errors="replace").splitlines():
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 4:
-                try:
-                    elapsed = int(parts[1]) - int(parts[0])
-                except ValueError:
-                    continue
-                out_obj = parts[3].strip().replace("\\", "/").lower()
-                durations_ms[out_obj] = elapsed
-
     cuda_hits = 0
     cuda_misses = 0
     if cuda_ccache_used and n_cuda > 0:

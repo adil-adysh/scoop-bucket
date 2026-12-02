@@ -418,6 +418,12 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
             self.assertEqual(split_partial["cuda_hits"], 1)
             self.assertEqual(split_partial["cuda_misses"], 1)
 
+            # Fallback to .ninja_log when impl-Release.ninja is not mocked
+            (bld_dir / "build-Release.ninja").unlink()
+            split_fallback = orch.analyze_ninja_ccache_split(bld_dir, total_hits=4, total_misses=0, cuda_ccache_used=True)
+            self.assertEqual(split_fallback["c_cxx_hits"], 2)
+            self.assertEqual(split_fallback["cuda_hits"], 2)
+
     def test_package_build_missing_required_dll_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
