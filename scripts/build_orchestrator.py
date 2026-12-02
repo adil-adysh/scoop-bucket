@@ -282,7 +282,7 @@ def parse_ccache_logfile(log_path: Path) -> dict[str, int]:
             elif pid not in pid_lang:
                 pid_lang[pid] = "c_cxx"
         elif body.startswith("Source file:"):
-            if re.search(r"\.cu(?:["'"'"'\s]|$)", lower):
+            if re.search(r"\.cu(?:\s|$|['\"])", lower):
                 pid_lang[pid] = "cuda"
             elif pid not in pid_lang:
                 pid_lang[pid] = "c_cxx"
