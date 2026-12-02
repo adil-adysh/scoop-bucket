@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Force rebuild via build-llama-cpp-scion.yml"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,70 +20,57 @@ concurrency:
 
 jobs:
   update:
-    name: Check upstream Scion and update manifest
+    name: Check upstream Scion, dispatch build if needed, and sync manifest
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
       actions: write
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: true
 
-      - name: Run unit tests
+      - name: Run Scion updater unit tests
         run: python3 -B scripts/test_update_llama_cpp_scion.py
 
-      - name: Trigger Windows CUDA build if upstream scion-base advanced
+      - name: Evaluate build eligibility via centralized orchestrator
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          upstream_sha="$(gh api repos/sky-is-green/scion-llama.cpp/commits/scion-base --jq .sha)"
-          if [ -z "$upstream_sha" ]; then
-            echo "Could not resolve upstream scion-base commit."
-            exit 0
-          fi
-          current_sha="$(python3 - <<'PY'
-          import json, os, urllib.request
-          token = os.environ.get("GH_TOKEN", "")
-          headers = {"Accept": "application/vnd.github+json"}
-          if token:
-              headers["Authorization"] = f"Bearer {token}"
-          req = urllib.request.Request(
-              "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30",
-              headers=headers,
+          args=(
+            -B scripts/build_orchestrator.py plan
+            --package-id llama-cpp-scion-cuda
+            --bucket-repo "${{ github.repository }}"
+            --github-output "$GITHUB_OUTPUT"
           )
-          with urllib.request.urlopen(req, timeout=30) as resp:
-              releases = json.load(resp)
-          for rel in releases:
-              if rel.get("draft") or rel.get("prerelease"):
-                  continue
-              if not rel.get("tag_name", "").startswith("scion-b"):
-                  continue
-              for asset in rel.get("assets", []):
-                  if asset.get("name") == "BUILD-INFO.json":
-                      with urllib.request.urlopen(asset["browser_download_url"], timeout=30) as r:
-                          print(json.load(r).get("upstream_commit", ""))
-                          raise SystemExit(0)
-          PY
-          )"
-          echo "Upstream scion-base: $upstream_sha | Current release: ${current_sha:-none}"
-          if [ "$upstream_sha" != "$current_sha" ]; then
-            active="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status in_progress --json databaseId --jq 'length')"
-            queued="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status queued --json databaseId --jq 'length')"
-            if [ "${active:-0}" -eq 0 ] && [ "${queued:-0}" -eq 0 ]; then
-              echo "Dispatching build-llama-cpp-scion.yml for $upstream_sha"
-              gh workflow run build-llama-cpp-scion.yml \
-                --repo "${{ github.repository }}" \
-                -f upstream_ref="$upstream_sha" \
-                -f publish=true || echo "Workflow dispatch skipped or unauthorized."
-            else
-              echo "A Scion build workflow run is already active/queued."
-            fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            args+=(--force-rebuild)
+          fi
+          python3 "${args[@]}"
+          echo "Build decision: should_build=$(grep '^should_build=' "$GITHUB_OUTPUT" | cut -d= -f2) reason=$(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch CUDA 13 build pipeline when needed
+        if: ${{ steps.plan.outputs.should_build == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          active="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status in_progress --json databaseId --jq 'length')"
+          queued="$(gh run list --repo "${{ github.repository }}" --workflow build-llama-cpp-scion.yml --status queued --json databaseId --jq 'length')"
+          if [ "${active:-0}" -eq 0 ] && [ "${queued:-0}" -eq 0 ]; then
+            echo "Dispatching build-llama-cpp-scion.yml for ${{ steps.plan.outputs.upstream_commit }} (reason: ${{ steps.plan.outputs.reason }})"
+            gh workflow run build-llama-cpp-scion.yml \
+              --repo "${{ github.repository }}" \
+              -f upstream_ref="${{ steps.plan.outputs.upstream_commit }}" \
+              -f publish=true \
+              -f force_rebuild="${{ inputs.force_rebuild == 'true' && 'true' || 'false' }}" || echo "Workflow dispatch skipped."
+          else
+            echo "A Scion build workflow run is already active/queued."
           fi
 
-      - name: Update bucket/llama-cpp-scion-cuda.json
+      - name: Sync bucket/llama-cpp-scion-cuda.json with latest published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/update_llama_cpp_scion.py --output bucket/llama-cpp-scion-cuda.json

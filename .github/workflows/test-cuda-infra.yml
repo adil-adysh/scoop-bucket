@@ -1,0 +1,43 @@
+name: Test Shared CUDA Build & Cache Infrastructure
+
+on:
+  pull_request:
+    paths:
+      - 'config/**'
+      - 'scripts/**'
+      - '.github/actions/**'
+      - '.github/workflows/**'
+      - 'bucket/llama-cpp-scion-cuda.json'
+      - 'bucket/strata.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  infra-tests:
+    name: Infra unit tests, schema checks, and actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run all Python unit tests
+        run: |
+          python3 -B scripts/test_cuda_infra.py -v
+          python3 -B scripts/test_update_llama_cpp_scion.py -v
+          python3 -B scripts/test_update_strata.py -v
+          python3 -B scripts/test_update_llama_cpp_prism.py -v
+          python3 -B scripts/test_update_audio_cpp.py -v
+          python3 -B scripts/test_update_git_explain.py -v
+
+      - name: Verify centralized toolchain configs and dry-run plans
+        run: |
+          python3 -B scripts/toolchain_config.py llama-cpp-scion-cuda >/dev/null
+          python3 -B scripts/toolchain_config.py strata >/dev/null
+
+      - name: Run actionlint across all workflows
+        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) && ./actionlint
