@@ -1,12 +1,12 @@
 {
-    "version": "0.2.26",
+    "version": "0.2.28",
     "description": "Strata local AI control CLI with signed GPU engine and model management",
     "homepage": "https://github.com/Niko1221/Strata",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.26/strata-control-0.1.74-windows-x86_64.zip",
-            "hash": "969e1813f603c5af725fb8e9ab532e164e5ed1370a9083ddbf106d3083b7ff8f"
+            "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.28/strata-control-0.1.75.0-windows-x86_64.zip",
+            "hash": "5cb7fcb867f56db78270b020a4fb3d8930136a409e28a42063ba752b0f38fa52"
         }
     },
     "pre_install": [
