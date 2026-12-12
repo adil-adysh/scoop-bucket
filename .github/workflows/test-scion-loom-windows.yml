@@ -1,0 +1,29 @@
+name: Test Scion-compatible Loom on Windows
+
+on:
+  push:
+    branches:
+      - dot/scion-loom-v100-windows-test
+    paths:
+      - .github/workflows/test-scion-loom-windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/reusable-cuda-windows-build.yml
+    with:
+      package_id: llama-cpp-scion-cuda
+      upstream_ref: fb394fa9ae856a41b98cc4033f9dc390a6067a14
+      save_cache: false
+      decision_reason: isolated-loom-v1.0.0-evaluation
+
+  validate-scoop:
+    needs: build
+    uses: ./.github/workflows/reusable-scoop-lifecycle.yml
+    with:
+      package_id: llama-cpp-scion-cuda
+      artifact_name: ${{ needs.build.outputs.artifact_name }}
+      version: ${{ needs.build.outputs.version }}
+      save_cache: false
