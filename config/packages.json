@@ -5,7 +5,7 @@
             "display_name": "Scion llama.cpp",
             "kind": "source_build",
             "publish_mode": "release_and_scoop",
-            "upstream_repo": "sky-is-green/scion-llama.cpp",
+            "upstream_repo": "sky-is-green/loom-llama.cpp",
             "revision_policy": {
                 "mode": "branch",
                 "branch": "scion-base",
