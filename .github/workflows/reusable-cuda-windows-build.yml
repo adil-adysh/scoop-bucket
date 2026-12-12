@@ -31,6 +31,11 @@ on:
         required: false
         type: boolean
         default: false
+      enable_ccache:
+        description: "Install and use ccache for compilation"
+        required: false
+        type: boolean
+        default: true
       decision_reason:
         description: "Build trigger reason recorded in metadata and summary"
         required: false
@@ -190,6 +195,7 @@ jobs:
 
       - name: Setup ccache (upstream ggml-org/ccache-action)
         id: ccache
+        if: ${{ inputs.enable_ccache }}
         uses: ggml-org/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
         with:
           key: ${{ steps.plan.outputs.ccache_key }}
@@ -219,7 +225,11 @@ jobs:
             $extraArgs += "-DFETCHCONTENT_SOURCE_DIR_BORINGSSL=$bsslDir"
           }
 
-          $ccacheAvailable = $null -ne (Get-Command ccache -ErrorAction SilentlyContinue)
+          $ccacheAvailable = '${{ inputs.enable_ccache }}' -eq 'true' -and $null -ne (Get-Command ccache -ErrorAction SilentlyContinue)
+          if ('${{ inputs.enable_ccache }}' -ne 'true') {
+            $extraArgs = @($extraArgs | Where-Object { $_ -notmatch '^-DGGML_CCACHE=' })
+            $extraArgs += '-DGGML_CCACHE=OFF'
+          }
           $cudaCcacheUsed = $false
           if ($ccacheAvailable -and $env:CCACHE_ENABLED -eq 'true') {
             ccache -z | Out-Null
