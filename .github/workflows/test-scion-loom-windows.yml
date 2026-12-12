@@ -17,6 +17,7 @@ jobs:
       package_id: llama-cpp-scion-cuda
       upstream_ref: fb394fa9ae856a41b98cc4033f9dc390a6067a14
       save_cache: false
+      enable_ccache: false
       decision_reason: isolated-loom-v1.0.0-evaluation
 
   validate-scoop:
