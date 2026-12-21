@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -15,6 +16,23 @@ API = RELEASES_API + "/latest"
 ASSET_HOST = "https://github.com/0xShug0/audio.cpp/releases/download/"
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SHA = re.compile(r"^sha256:([a-fA-F0-9]{64})$")
+
+
+def select_latest_stable_release(releases):
+    """Select the highest semver non-draft, non-prerelease vX.Y.Z release."""
+    best = None
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            continue
+        match = VERSION.fullmatch(release.get("tag_name") or "")
+        if not match:
+            continue
+        key = tuple(int(part) for part in match.groups())
+        if best is None or key > best[0]:
+            best = (key, release)
+    if best is None:
+        raise ValueError("No stable vX.Y.Z release found")
+    return best[1]
 
 
 def create_manifest(release):
@@ -85,12 +103,18 @@ def main():
     args = parser.parse_args()
     if args.tag and not VERSION.fullmatch(args.tag):
         parser.error("--tag must be a stable vX.Y.Z tag")
-    release_url = f"{RELEASES_API}/tags/{args.tag}" if args.tag else API
-    req = urllib.request.Request(
-        release_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "scoop-bucket-audio-cpp-updater"}
-    )
+    release_url = f"{RELEASES_API}/tags/{args.tag}" if args.tag else f"{RELEASES_API}?per_page=30"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "scoop-bucket-audio-cpp-updater",
+    }
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(release_url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as response:
-        release = json.load(response)
+        payload = json.load(response)
+    release = payload if args.tag else select_latest_stable_release(payload)
     manifest = create_manifest(release)
     target = Path(args.output)
     if target.exists():

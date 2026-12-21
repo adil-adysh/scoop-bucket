@@ -50,7 +50,7 @@ jobs:
       contents: read
     with:
       package_id: llama-cpp-scion-cuda
-      upstream_ref: scion-base
+      upstream_ref: 6e68e96ae39fe31eb5680cd020bf1320e9a4d31e
       toolkit_override: ${{ inputs.evaluate_toolkit }}
       clean_build: true
       save_cache: false

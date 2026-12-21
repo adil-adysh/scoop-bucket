@@ -172,13 +172,14 @@ def check_version_order(current_version: str, new_version: str) -> bool:
 
 
 def default_json_fetcher(url: str, timeout: int = 30) -> dict:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "scoop-bucket-llama-cpp-prism-updater/1.0",
-        },
-    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "scoop-bucket-llama-cpp-prism-updater/1.0",
+    }
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return json.load(response)
 

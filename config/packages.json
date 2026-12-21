@@ -5,11 +5,12 @@
             "display_name": "Scion llama.cpp",
             "kind": "source_build",
             "publish_mode": "release_and_scoop",
-            "upstream_repo": "sky-is-green/scion-llama.cpp",
+            "upstream_repo": "sky-is-green/loom-llama.cpp",
             "revision_policy": {
-                "mode": "branch",
-                "branch": "scion-base",
-                "track_releases": true
+                "mode": "pinned",
+                "branch": "6e68e96ae39fe31eb5680cd020bf1320e9a4d31e",
+                "track_releases": true,
+                "note": "Upstream renamed sky-is-green/scion-llama.cpp to sky-is-green/loom-llama.cpp and replaced scion-base with a rewritten loom-base history (no common ancestor). Pinned to the final scion-base commit b12399-6e68e96."
             },
             "tag_prefix": "scion-",
             "archive_prefix": "llama-scion",

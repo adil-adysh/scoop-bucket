@@ -188,6 +188,10 @@ jobs:
           $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]"${{ steps.timers.outputs.bssl_start }}"
           "bssl_setup_s=$elapsed" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      - name: Ensure unzip is available for ccache-action
+        shell: bash
+        run: command -v unzip >/dev/null 2>&1 || choco install unzip -y --no-progress
+
       - name: Setup ccache (upstream ggml-org/ccache-action)
         id: ccache
         uses: ggml-org/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24

@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from update_audio_cpp import create_manifest
+from update_audio_cpp import create_manifest, select_latest_stable_release
 
 TAG = "v0.9.7"
 FILES = [
@@ -59,6 +59,25 @@ class ManifestTests(unittest.TestCase):
         data["prerelease"] = True
         with self.assertRaisesRegex(ValueError, "stable"):
             create_manifest(data)
+
+    def test_select_latest_stable_release_skips_suffixed_draft_and_prerelease(self):
+        releases = [
+            {"tag_name": "v0.9.8-mr3-acemusic", "draft": False, "prerelease": False},
+            {"tag_name": "v0.9.9", "draft": True, "prerelease": False},
+            {"tag_name": "v0.10.0", "draft": False, "prerelease": True},
+            {"tag_name": "v0.9.7", "draft": False, "prerelease": False},
+            {"tag_name": "v0.9.8", "draft": False, "prerelease": False},
+        ]
+        selected = select_latest_stable_release(releases)
+        self.assertEqual(selected["tag_name"], "v0.9.8")
+
+    def test_select_latest_stable_release_fails_when_none_stable(self):
+        releases = [
+            {"tag_name": "v0.9.8-mr3-acemusic", "draft": False, "prerelease": False},
+            {"tag_name": "v0.9.9", "draft": True, "prerelease": False},
+        ]
+        with self.assertRaisesRegex(ValueError, "No stable vX.Y.Z release found"):
+            select_latest_stable_release(releases)
 
 
 if __name__ == "__main__":

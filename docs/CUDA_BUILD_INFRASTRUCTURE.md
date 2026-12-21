@@ -65,7 +65,7 @@ scripts/
 
 | Package (`config/packages.json`) | Source Repo / Subdir | `publish_mode` | `ccache` `max_size` | Architecture Override |
 |---|---|---|---|---|
-| `llama-cpp-scion-cuda` | `sky-is-green/scion-llama.cpp` (`.`) | `release_and_scoop` | `2.5G` | Uses toolchain default (includes `120a-real`) |
+| `llama-cpp-scion-cuda` | `sky-is-green/loom-llama.cpp` (`.`, pinned `6e68e96`) | `release_and_scoop` | `2.5G` | Uses toolchain default (includes `120a-real`) |
 | `strata` | `Niko1221/Strata` (`engine`) | `validation_only` | `2.5G` | `75-real;86-real;89-real;120-real;120-virtual` |
 
 ---
@@ -120,7 +120,7 @@ When `config_hash` changes (e.g., CUDA Toolkit upgrade or CMake flag change), a 
   - Dispatch inputs: `upstream_ref`, `publish` (`true`/`false`), `force_rebuild`, `clean_build`, `save_cache`, `toolkit_override`.
   - Runs `check` -> `reusable-cuda-windows-build.yml` -> `reusable-scoop-lifecycle.yml` (candidate staging validation) -> `reusable-release-promote.yml`.
 - **Scion Automated Upstream Tracker** ([`.github/workflows/update-llama-cpp-scion.yml`](../.github/workflows/update-llama-cpp-scion.yml)):
-  - Runs daily (`07:15 UTC`) + `workflow_dispatch`. Resolves `scion-base` HEAD:
+  - Runs daily (`06:00 UTC`) + `workflow_dispatch`. Evaluates the configured `revision_policy` ref (currently pinned to `6e68e96` on `sky-is-green/loom-llama.cpp`, formerly `scion-llama.cpp`/`scion-base`):
     - If ahead of `bucket/llama-cpp-scion-cuda.json` and no release exists -> automatically invokes `build-llama-cpp-scion.yml` pipeline cleanly on `main`.
     - If existing GitHub release already covers that commit (with `config_hash` match) -> updates manifest cleanly or skips cleanly with zero unnecessary compilation.
 - **Strata Engine Validation Build** ([`.github/workflows/build-strata-engine.yml`](../.github/workflows/build-strata-engine.yml)):

@@ -210,7 +210,7 @@ llama-prism-server `
 
 ### llama-cpp-scion-cuda (Scion llama.cpp, Windows x64 CUDA 13)
 
-`llama-cpp-scion-cuda` packages the [`sky-is-green/scion-llama.cpp`](https://github.com/sky-is-green/scion-llama.cpp) inference runtime (`scion-base` branch) with custom Scion GGUF tensor types (`Q2_0_G128` = 142, `TQ1_0_G128` = 143, `Q4_0_G128` = 147), correction tensor support (`.lora_a`/`.lora_b`), MTP speculative decoding, FlashAttention, BoringSSL HTTPS (`-hf` downloads), and native NVIDIA Blackwell (`sm_120a`, `sm_121a`, `sm_103`) + Ampere/Ada (`sm_86`, `sm_89`) + PTX forward-compatible (`sm_75`, `sm_80`, `sm_90`) CUDA 13 support.
+`llama-cpp-scion-cuda` packages the [`sky-is-green/loom-llama.cpp`](https://github.com/sky-is-green/loom-llama.cpp) (formerly `scion-llama.cpp`) inference runtime — currently pinned to the final `scion-base` commit `6e68e96` (`b12399-6e68e96`) after upstream rewrote `loom-base` history — with custom Scion GGUF tensor types (`Q2_0_G128` = 142, `TQ1_0_G128` = 143, `Q4_0_G128` = 147), correction tensor support (`.lora_a`/`.lora_b`), MTP speculative decoding, FlashAttention, BoringSSL HTTPS (`-hf` downloads), and native NVIDIA Blackwell (`sm_120a`, `sm_121a`, `sm_103`) + Ampere/Ada (`sm_86`, `sm_89`) + PTX forward-compatible (`sm_75`, `sm_80`, `sm_90`) CUDA 13 support.
 
 Upstream `scion-v1.0.0` only ships a CUDA 12.4 preview archive that omits `libssl-3-x64.dll` / `libcrypto-3-x64.dll` (`0xC0000135` on clean Windows), targets `sm_75..sm_89` without native `sm_120a`, and disables FlashAttention. This package distributes clean, patch-free builds compiled against pinned CUDA `13.5.0` via [`.github/workflows/build-llama-cpp-scion.yml`](.github/workflows/build-llama-cpp-scion.yml) using generic CUDA 13 archives (`llama-scion-*-bin-win-cuda-13-x64.zip` + `cudart-llama-bin-win-cuda-13-x64.zip`) with `BUILD-INFO.json` and `SHA256SUMS.txt` provenance. See [docs/CUDA_BUILD_INFRASTRUCTURE.md](docs/CUDA_BUILD_INFRASTRUCTURE.md) for toolchain and driver compatibility details.
 
@@ -253,7 +253,7 @@ strata --version           # Strata Control CLI
   llama-scion-cli -m path\to\Scion-35B-A3B.gguf -ngl 99 -ncmoe 25 -fa on -c 4096 -st -p "Hello"
   ```
 - Optional MTP speculative decoding uses `-md path\to\Scion-35B-A3B-mtp-drafter.gguf`.
-- **Legacy type 43 note**: Older `Scion-35B-A3B-PQ2_0-corr.gguf` uploads store `.lora_a`/`.lora_b` correction tensors as legacy GGUF type `43`, which upstream `scion-base` reassigned to `F8_E4M3`. Retype them losslessly (`43 -> 142`) with upstream [`scripts/scion/retype_gguf.py`](https://github.com/sky-is-green/scion-llama.cpp/blob/scion-base/scripts/scion/retype_gguf.py) before running.
+- **Legacy type 43 note**: Older `Scion-35B-A3B-PQ2_0-corr.gguf` uploads store `.lora_a`/`.lora_b` correction tensors as legacy GGUF type `43`, which upstream `scion-base` reassigned to `F8_E4M3`. Retype them losslessly (`43 -> 142`) with upstream [`scripts/scion/retype_gguf.py`](https://github.com/sky-is-green/loom-llama.cpp/blob/6e68e96ae39fe31eb5680cd020bf1320e9a4d31e/scripts/scion/retype_gguf.py) before running.
 
 #### Inference Server
 

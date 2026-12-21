@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: "Upstream sky-is-green/scion-llama.cpp commit SHA, tag, or branch (empty = scion-base HEAD)"
+        description: "Upstream sky-is-green/loom-llama.cpp commit SHA, tag, or branch (empty = configured revision_policy ref)"
         required: false
         default: ""
         type: string

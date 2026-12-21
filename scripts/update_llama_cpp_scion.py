@@ -18,7 +18,7 @@ import zipfile
 ARTIFACT_OWNER = "adil-adysh"
 ARTIFACT_REPO = "scoop-bucket"
 UPSTREAM_OWNER = "sky-is-green"
-UPSTREAM_REPO = "scion-llama.cpp"
+UPSTREAM_REPO = "loom-llama.cpp"
 
 RELEASES_API = f"https://api.github.com/repos/{ARTIFACT_OWNER}/{ARTIFACT_REPO}/releases"
 RELEASES_LIST_API = f"{RELEASES_API}?per_page=30"
@@ -323,7 +323,7 @@ def create_manifest(release: dict, bin_entries: list[list[str]] | None = None) -
         "notes": [
             f"Requires an NVIDIA GPU and driver supporting CUDA {CUDA_VARIANT} (R580+ minor-version compatible; native sm_120a Blackwell + PTX forward-compat); CUDA runtime DLLs are bundled privately.",
             "All executables are exposed exclusively as llama-scion* aliases so standard llama.cpp and PrismML remain unaffected.",
-            "Built cleanly from pinned sky-is-green/scion-llama.cpp commits via centralized CUDA 13 CI infrastructure with BoringSSL enabled (-hf supported).",
+            "Built cleanly from pinned sky-is-green/loom-llama.cpp commits (formerly scion-llama.cpp) via centralized CUDA 13 CI infrastructure with BoringSSL enabled (-hf supported).",
             "Check GPU devices with: llama-scion-cli --list-devices",
         ],
     }

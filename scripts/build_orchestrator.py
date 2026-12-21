@@ -160,6 +160,9 @@ def evaluate_build_necessity(
         should_build = True
         reason = "upstream_revision_changed"
         rebuild_number = _next_rebuild() if (last_commit is None and max_existing_for_sha is not None) else 0
+    elif pkg.get("revision_policy", {}).get("mode") == "pinned":
+        should_build = False
+        reason = "pinned_up_to_date"
     elif last_cfg_hash != plan["config_hash"]:
         should_build = True
         reason = "toolchain_or_config_changed"

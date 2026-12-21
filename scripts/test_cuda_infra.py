@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -121,13 +122,24 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
             json_fetcher=make_fetcher([rel], {"upstream_commit": commit_sha, "config_hash": cur_hash, "rebuild_number": 0}),
         )
         self.assertFalse(d_skip["should_build"])
-        self.assertEqual(d_skip["reason"], "up_to_date")
+        self.assertEqual(d_skip["reason"], "pinned_up_to_date")
 
-        # 2. Same upstream commit + changed toolchain/config hash -> rebuild_number=1
-        d_tc = orch.evaluate_build_necessity(
+        # 2. Pinned package skips config_hash-only rebuild when upstream commit matches
+        d_pinned = orch.evaluate_build_necessity(
             "llama-cpp-scion-cuda",
             json_fetcher=make_fetcher([rel], {"upstream_commit": commit_sha, "config_hash": "oldhash", "rebuild_number": 0}),
         )
+        self.assertFalse(d_pinned["should_build"])
+        self.assertEqual(d_pinned["reason"], "pinned_up_to_date")
+
+        # 2b. Branch-tracked package with changed toolchain/config hash -> rebuild_number=1
+        branch_pkgs = json.loads(json.dumps(tc_cfg.load_packages_config()))
+        branch_pkgs["llama-cpp-scion-cuda"]["revision_policy"]["mode"] = "branch"
+        with unittest.mock.patch.object(orch, "load_packages_config", return_value=branch_pkgs):
+            d_tc = orch.evaluate_build_necessity(
+                "llama-cpp-scion-cuda",
+                json_fetcher=make_fetcher([rel], {"upstream_commit": commit_sha, "config_hash": "oldhash", "rebuild_number": 0}),
+            )
         self.assertTrue(d_tc["should_build"])
         self.assertEqual(d_tc["reason"], "toolchain_or_config_changed")
         self.assertEqual(d_tc["rebuild_number"], 1)
@@ -296,7 +308,10 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
                 return {"upstream_commit": commit_sha, "config_hash": "stale", "rebuild_number": 1}
             raise AssertionError(url)
 
-        d_tc = orch.evaluate_build_necessity("llama-cpp-scion-cuda", json_fetcher=fetcher)
+        branch_pkgs = json.loads(json.dumps(tc_cfg.load_packages_config()))
+        branch_pkgs["llama-cpp-scion-cuda"]["revision_policy"]["mode"] = "branch"
+        with unittest.mock.patch.object(orch, "load_packages_config", return_value=branch_pkgs):
+            d_tc = orch.evaluate_build_necessity("llama-cpp-scion-cuda", json_fetcher=fetcher)
         self.assertTrue(d_tc["should_build"])
         self.assertEqual(d_tc["rebuild_number"], 3)
 
@@ -355,7 +370,7 @@ class TestCudaToolchainAndOrchestration(unittest.TestCase):
                     "decision_reason": "upstream_revision_changed",
                     "version": "b12397-6c727e0-r1",
                     "tag": "scion-b12397-6c727e0-r1",
-                    "upstream_repo": "sky-is-green/scion-llama.cpp",
+                    "upstream_repo": "sky-is-green/loom-llama.cpp",
                     "upstream_commit": "6c727e0bccd530dd4cf10ac13bc6b3c219d9f243",
                     "config_hash": "abcdef0123456789" * 4,
                     "infra_revision": 1,
